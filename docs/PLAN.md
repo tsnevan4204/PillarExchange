@@ -1,15 +1,13 @@
 # Pillar MVP: implementation plan
 
-Each phase ends with something that runs. Phases 1 to 5 need nothing from the team.
-
-| # | Phase | Work | Done when |
-|---|---|---|---|
-| 1 | Foundations | Hardhat project; import MUX core and Backed contracts with licences and attribution; compile fix; CI | The kept upstream tests pass in this repo |
-| 2 | Feeds | Feed contract and registry; import the pipeline from `bonds`; trade simulator; publisher | Simulated trades become onchain prices that a separate contract reads |
-| 3 | Baskets | Mock USDC and faucet, mock bonds, venue, vault, next-price queue | Buy and redeem round-trips; reserves match supply |
-| 4 | CDS perp | The seven MUX changes in the design, one at a time, each with tests | See test list below |
-| 5 | Keeper and app | Keeper bot; UI port; LP and hedge screens | All five demo steps work on a local chain in the browser |
-| 6 | Fuji | Deploy, verify source, run publisher and keeper | All five demo steps work on Fuji |
+| # | Phase | Status |
+|---|---|---|
+| 1 | Foundations: MUX and Backed imported with licences, CI | Done |
+| 2 | Feeds: contracts, pipeline, trade simulator, publisher | Done |
+| 3 | Baskets: mock USDC and bonds, venue, vault, next-price queue | Done |
+| 4 | CDS perp: the MUX changes in the design | Done |
+| 5 | Keeper and app | Done. All five demo steps work in a browser on a local chain |
+| 6 | Fuji | Rehearsed on a private copy of Fuji. The real deployment waits for the two items below |
 
 Start with three issuers: Apple (safe), Oracle (middle), CoreWeave (risky). The pipeline already supports ten.
 
@@ -38,10 +36,16 @@ Defaults are what will be built unless you say otherwise.
 
 | Need | For | Notes |
 |---|---|---|
-| A wallet **address** to own the contracts | Phase 6 | Address only. Never send a private key or seed phrase |
-| About 2 test AVAX from the Fuji faucet, sent to a deployer address we generate | Phase 6 | Free. The deployer is throwaway and hands ownership to your address |
-| Somewhere to run the publisher and keeper | After phase 6 | Any small server; this session's machine is temporary |
-| Snowtrace API key | Phase 6 | Only if verification asks for one |
+| A wallet **address** to own the contracts | Deploying | Address only. Never send a private key or seed phrase |
+| 0.5 test AVAX sent to the deployer address | Deploying | Free from the Fuji faucet. Gas is nearly free there now; this leaves a margin |
+| Somewhere to run the publisher and keeper | After deploying | Any small always-on machine |
+| Access to `api.routescan.io` | Showing source on Snowtrace | Only blocked in the cloud session; works from an ordinary computer |
 | An answer from FINRA on derived index data | Selling feeds | Start now; likely the slowest item |
 
-Not needed: Alchemy/Infura keys (public RPC is enough), real AVAX, real USDC, or a data vendor key.
+Not needed: Alchemy/Infura keys, real AVAX, real USDC, or a data vendor key.
+
+## Left out of the MVP
+
+- Take-profit and stop-loss orders work in the contracts but aren't in the app.
+- One keeper and one publisher; no timelock, no audit.
+- Bonds, dollars, trades and credit spreads are simulated. Only the Treasury curve is real.

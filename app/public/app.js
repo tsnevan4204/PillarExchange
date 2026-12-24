@@ -84,8 +84,8 @@ function route() {
   document.onclick = null; view = {}
   if (!Chain.s) return frame()
   const x = Chain.s.issuers[t]
-  if (page === "trade") tradePage(x ? t : "ORCL"); else if (page === "pool") poolPage(); else if (x) basketPage(t); else bondsPage()
-  document.title = (page === "trade" ? `${x ? t : "ORCL"} protection · ` : page === "pool" ? "Pool · " : x ? `${x.name} bonds · ` : "") + "Pillar"
+  if (page === "trade") tradePage(x ? t : "ORCL"); else if (page === "pool") poolPage(); else if (page === "owner") ownerPage(); else if (x) basketPage(t); else bondsPage()
+  document.title = (page === "trade" ? `${x ? t : "ORCL"} protection · ` : page === "pool" ? "Pool · " : page === "owner" ? "Owner · " : x ? `${x.name} bonds · ` : "") + "Pillar"
   frame(); view.live?.(); view.draw?.(); window.scrollTo(0, 0)
 }
 
@@ -329,6 +329,28 @@ function poolPage() {
     put("#pending", mine.length ? `<div class="box pad" style="margin-top:16px"><h3>Open orders</h3>${mine.map((o, i) => `<div class="kv"><span>${o.isAdding ? "Deposit " + usd(n(o.raw, 6)) : "Withdraw " + fmt(n(o.raw)) + " PLP"}</span><span>${o.why}</span></div>${s.time > o.placedAt + 300 ? `<button class="btn small" data-o="${i}">Cancel</button>` : ""}`).join("")}</div>` : "")
     $$("#pending [data-o]").forEach((b) => b.onclick = () => act(b, () => Chain.cancel(mine[b.dataset.o]), "Order cancelled"))
     calc()
+  }
+}
+
+// ------------------------------------------------------------------ owner
+function ownerPage() {
+  let rights = null
+  $("#app").innerHTML = `<h1>Owner</h1><p class="lead">Halt a market when a company may have defaulted, then settle it at the recovery value or resume it. Settling is final.</p>
+    <div class="sec" id="take"></div><div class="box scroll sec"><table><thead><tr><th>Market</th><th>State</th><th>Bought</th><th>Sold</th><th><span>&nbsp;</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+    <label class="field" style="max-width:240px;margin-top:20px"><span class="lbl">Recovery when settling</span><span><input id="rec" inputmode="decimal" autocomplete="off" value="40"><em>%</em></span></label>`
+  const load = async () => { rights = Chain.me ? await Chain.rights() : null; view.live() }
+  view.live = () => {
+    const may = rights?.owner
+    put("#take", !Chain.me ? `<p class="alert">Connect the owner's wallet to continue.</p>` : !rights ? "" : rights.waiting.length ? `<div class="alert row"><span>This account can take over ${rights.waiting.length} contract${rights.waiting.length > 1 ? "s" : ""}.</span><button class="btn" id="accept">Accept ownership</button></div>` : may ? "" : `<p class="alert">This account doesn't own the pool.</p>`)
+    if ($("#accept")) $("#accept").onclick = (e) => act(e.target, async () => { for (const c of rights.waiting) await Chain.send(c, "takeOwnership", []) }, "Ownership accepted").then(load)
+    put("#rows", Object.values(Chain.s.issuers).map((x) => `<tr><td><b>${x.name}</b></td><td>${x.state}${x.state === "Settled" ? ` at ${fmt(x.settlement)}` : ""}</td><td class="num">${usd(x.longs * 100, 0)}</td><td class="num">${usd(x.shorts * 100, 0)}</td>
+      <td>${(x.state === "Open" ? [["halt", "Halt"]] : x.state === "Halted" ? [["resume", "Resume"], ["settle", "Settle"]] : []).map(([k, l]) => `<button class="btn small" data-id="${x.id}" data-k="${k}" ${may ? "" : "disabled"}>${l}</button>`).join(" ")}</td></tr>`).join(""))
+    $$("#rows button").forEach((b) => b.onclick = () => {
+      const text = $("#rec").value.trim(), r = Number(text)
+      if (b.dataset.k === "settle" && !(text && r >= 0 && r <= 100)) return toast("Enter a recovery between 0 and 100.", true)
+      act(b, () => Chain.setState(Number(b.dataset.id), b.dataset.k, r), { halt: "Market halted", resume: "Market resumed", settle: "Market settled" }[b.dataset.k])
+    })
+    if (Chain.me && view.who !== Chain.me) { view.who = Chain.me; load() }
   }
 }
 

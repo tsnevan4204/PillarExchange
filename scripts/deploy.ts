@@ -1,13 +1,14 @@
 // Deploys Pillar and writes the deployment file that the app, publisher and keeper read.
 //   npx hardhat run scripts/deploy.ts --network fuji
 // Settings (environment): PILLAR_PUBLISHER, PILLAR_KEEPER, PILLAR_CONFIRMER, PILLAR_OWNER (addresses),
-// PILLAR_PRINT_EVERY (seconds), PILLAR_DEPLOYMENT (output file), PILLAR_RPC (what the app should use).
-import { ethers, network } from "hardhat"
-import { writeFileSync } from "fs"
+// PILLAR_PRINT_EVERY (seconds), PILLAR_DEPLOYMENT (output file), PILLAR_RPC (what the app should use),
+// PILLAR_FUND=1 (split what is left of the deployer's test AVAX between publisher and keeper).
+import { ethers } from "hardhat"
+import { mkdirSync, writeFileSync } from "fs"
 import { join } from "path"
 import { APP, Deployment } from "../services/deployment"
 import { writeAbi } from "./abi"
-import { deployAll, handOver } from "./system"
+import { deployAll, handOver, made, sent } from "./system"
 
 const NETWORKS: Record<number, { name: string; rpc: string; explorer: string | null }> = {
   31337: { name: "Local chain", rpc: "http://127.0.0.1:8545", explorer: null },
@@ -32,6 +33,13 @@ async function main() {
   const file = env.PILLAR_DEPLOYMENT || join(APP, "deployment.json")
   writeFileSync(file, JSON.stringify(d, null, 1) + "\n")
   await writeAbi()
+  mkdirSync(join(__dirname, "..", "deployments"), { recursive: true })
+  if (chainId !== 31337 && !env.PILLAR_REHEARSAL) writeFileSync(join(__dirname, "..", "deployments", `${chainId}.json`), JSON.stringify(made, null, 1) + "\n")
   console.log(`${net.name}: deployed by ${me} for ${ethers.utils.formatEther(before.sub(await deployer.getBalance()))} AVAX -> ${file}`)
+  if (env.PILLAR_FUND && env.PILLAR_PUBLISHER && env.PILLAR_KEEPER) {
+    const each = (await deployer.getBalance()).mul(45).div(100)
+    for (const to of [env.PILLAR_PUBLISHER, env.PILLAR_KEEPER]) await sent(deployer.sendTransaction({ to, value: each }))
+    console.log(`publisher and keeper: ${ethers.utils.formatEther(each)} AVAX each`)
+  }
 }
 main().catch((e) => { console.error(e); process.exitCode = 1 })

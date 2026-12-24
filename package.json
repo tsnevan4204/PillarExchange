@@ -10,9 +10,14 @@
     "sizes": "node scripts/sizes.js",
     "demo": "hardhat compile && ts-node -T scripts/demo.ts",
     "services": "ts-node -T services/run.ts",
-    "e2e": "node test/e2e/run.js"
+    "e2e": "node test/e2e/run.js",
+    "keys": "ts-node -T scripts/keys.ts",
+    "rehearse": "ts-node -T scripts/rehearse.ts",
+    "deploy:fuji": "bash scripts/fuji.sh",
+    "verify:fuji": "hardhat run scripts/verify.ts --network fuji"
   },
   "devDependencies": {
+    "@nomicfoundation/hardhat-verify": "^2.1.4",
     "@nomiclabs/hardhat-ethers": "^2.2.3",
     "@nomiclabs/hardhat-waffle": "^2.0.6",
     "@typechain/ethers-v5": "^9.0.0",

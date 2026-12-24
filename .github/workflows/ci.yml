@@ -11,6 +11,17 @@ jobs:
       - run: npx hardhat compile
       - run: node scripts/sizes.js
       - run: npx hardhat test --no-compile
+  app:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - run: npm ci --legacy-peer-deps
+      - run: npx hardhat compile
+      - run: npm install --no-save --legacy-peer-deps playwright@1.63.0
+      - run: npx playwright install --with-deps chromium
+      - run: npm run e2e
   pipeline:
     runs-on: ubuntu-latest
     steps:

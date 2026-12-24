@@ -152,6 +152,14 @@ const Chain = {
     }).reverse()
   },
 
+  /** What this account may administer: contracts waiting to be taken over, and whether it already owns the pool. */
+  async rights() {
+    const { pool, book } = this.c, from = this.me
+    const waiting = []
+    for (const c of [pool, book]) if (await c.callStatic.takeOwnership({ from }).then(() => true, () => false)) waiting.push(c)
+    return { waiting, owner: (await pool.owner()) === from }
+  },
+
   // ---------------------------------------------------------------- wallet
   async connect() {
     const w = window.ethereum
@@ -193,6 +201,7 @@ const Chain = {
     if ((await token.allowance(this.me, spender)).lt(amount)) await this.send(token, "approve", [spender, amount])
   },
 
+  setState(id, step, recovery) { return this.send(this.c.pool, step + "Market", step === "settle" ? [id, Math.round(recovery * 1000)] : [id]) },
   faucet() { return this.send(this.c.usdc, "faucet", []) },
   async buyBasket(t, dollars) { const v = this.c.vaults[t], a = raw(dollars, 6); await this.allow(this.c.usdc, v.address, a); return this.send(v, "placeBuy", [a]) },
   async sellBasket(t, tokens) { const v = this.c.vaults[t]; await this.allow(this.c.tokens[t], v.address, tokens); return this.send(v, "placeSell", [tokens]) },

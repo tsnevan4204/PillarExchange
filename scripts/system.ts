@@ -7,9 +7,13 @@ import { publishStep } from "../services/publisher"
 export const ISSUERS = ["AAPL", "ORCL", "CRWV"]
 export type Log = (s: string) => void
 
+/** Everything deployed in this run, for verifying the source afterwards. */
+export const made: { name: string; address: string; args: any[]; libraries: Record<string, string> }[] = []
+
 export async function make(name: string, args: any[] = [], libraries: Record<string, string> = {}): Promise<Contract> {
   const c = await (await ethers.getContractFactory(name, { libraries })).deploy(...args)
   await c.deployed()
+  made.push({ name, address: c.address, args, libraries })
   return c
 }
 export const sent = async (tx: Promise<any>) => (await tx).wait()

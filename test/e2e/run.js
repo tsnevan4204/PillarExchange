@@ -132,6 +132,22 @@ async function creditEvent(h) {
   near(money(await h.text("#bal")) - cash, margin + 200 * (160 - entry), 5, "payout"); await h.toast("paid out"); await h.waitText("#table", "No positions")
 }
 
+async function ownerDesk(h) {
+  const { page } = h, press = (row, label) => page.click(`#rows tr:has-text("${row}") button:has-text("${label}")`)
+  await h.open("#/owner"); await h.waitText("#take", "Connect the owner"); assert(await page.isDisabled("#rows button")); await page.click("#connect"); await page.waitForSelector("#rows button:not([disabled])")
+  await press("Apple", "Halt"); await h.toast("Market halted"); await press("Apple", "Resume"); await h.toast("Market resumed")
+  await press("Oracle", "Halt"); await page.waitForSelector("#rows tr:has-text('Oracle') button:has-text('Settle')"); await page.fill("#rec", "140"); await press("Oracle", "Settle"); await h.toast("between 0 and 100")
+  await page.fill("#rec", "25"); await press("Oracle", "Settle"); await h.toast("Market settled"); await h.waitText("#rows", "Settled at 175.00"); await h.shot("owner")
+}
+async function outsider(h) { await h.open("#/owner"); await h.page.click("#connect"); await h.waitText("#take", "doesn't own the pool"); assert(await h.page.isDisabled("#rows button")) }
+
+async function newOwner(h) {
+  const { page } = h, { Contract, providers } = require("ethers"), d = await (await fetch(URL + "deployment.json")).json()
+  const old = new providers.JsonRpcProvider(d.rpc).getSigner(0)
+  for (const a of [d.pool, d.orderBook]) await (await new Contract(a, ["function transferOwnership(address)"], old).transferOwnership(await new providers.JsonRpcProvider(d.rpc).getSigner(15).getAddress())).wait()
+  await h.open("#/owner"); await page.click("#connect"); await h.waitText("#take", "take over 2 contracts"); await page.click("#accept"); await h.toast("Ownership accepted"); await page.waitForSelector("#rows button:not([disabled])")
+}
+
 async function main() {
   const demo = spawn("node", [join(ROOT, "node_modules/ts-node/dist/bin.js"), "-T", "scripts/demo.ts"], { cwd: ROOT, env: { ...process.env, PORT, PILLAR_PRINT_EVERY: "7" } })
   let out = ""; demo.stdout.on("data", (x) => { out += x }); demo.stderr.on("data", (x) => { out += x })
@@ -141,6 +157,8 @@ async function main() {
     const o = { 1: { wallet: wallet(11, { chain: "0x1" }) }, 2: { wallet: wallet(12) }, 3: { device: devices["iPhone 13"], wallet: wallet(13) }, 5: { expectErrors: true } }
     await Promise.all(Object.entries(journeys).map(([name, fn], i) => person(browser, name, fn, o[i])))
     await person(browser, "is paid when CoreWeave defaults", creditEvent, { wallet: wallet(14) }) // last: it freezes the pool for a while
+    await Promise.all([person(browser, "the owner halts, resumes and settles", ownerDesk, { wallet: wallet(0) }), person(browser, "nobody else can use the owner page", outsider, { wallet: wallet(15) })])
+    await person(browser, "a new owner accepts ownership", newOwner, { wallet: wallet(15) })
   } finally { await browser.close(); demo.kill() }
   for (const [ok, name, ms, why] of results) console.log(`${ok ? "ok  " : "FAIL"} ${name} (${(ms / 1000).toFixed(0)}s)${why ? "\n       " + why : ""}`)
   if (problems.length) console.log("errors in the browser:\n" + [...new Set(problems)].join("\n"))

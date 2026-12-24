@@ -4,6 +4,8 @@
 |---|---|---|---|
 | `contracts/mux`, `test/mux` | [mux-world/mux-protocol](https://github.com/mux-world/mux-protocol) `0f70a70b` | GPL-2.0-or-later ([text](licenses/MUX-GPL-2.0.txt)) | imported unmodified in this repo's "Import MUX and Backed" commit, except one duplicated check removed from `OrderBook._fillLiquidityOrder` so that it compiles |
 | `contracts/backed`, `test/backed` | [backed-fi/backed-token-contract](https://github.com/backed-fi/backed-token-contract) `35859e8c` | MIT ([text](licenses/Backed-MIT.txt)) | unmodified subset |
+| `app/public/vendor/ethers.umd.min.js` | [ethers](https://github.com/ethers-io/ethers.js) 5.7 | MIT | unmodified |
+| `app/public/fonts` | [Inter](https://github.com/rsms/inter), [Newsreader](https://github.com/productiontype/Newsreader) | OFL 1.1 (texts alongside) | unmodified |
 
 The MUX code was then changed for credit-protection perps. To see every change:
 

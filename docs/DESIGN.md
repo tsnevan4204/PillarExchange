@@ -52,7 +52,7 @@ flowchart LR
     SIM[Simulated bond trades] --> PIPE[Index and CDS pipeline<br/>from the bonds repo]
     FRED[Treasury curve, FRED] --> PIPE
     PIPE --> PUB[Publisher]
-    KEEP[Keeper: fills, funding,<br/>liquidations]
+    KEEP[Keeper: fills,<br/>liquidations, payouts]
   end
   subgraph Avalanche C-Chain
     PUB --> FEED[Pillar feeds]
@@ -145,20 +145,32 @@ so the other 40 falls on the LP pool, and the pool also owes on its own net posi
 exposure. For each issuer:
 
 ```
-45 x short units + 60 x max(0, long units - short units) <= 20% of LP pool value
+gap  = 160 - mark                                      the jump the pool plans for
+loss = max(long units x gap,  short units x (gap - 15% of mark))   <= 20% of LP pool value
 ```
 
-(45 = the 60-point loss less the 15 points of maintenance margin.) With a $1M pool, $300k of longs against $200k of
-shorts uses $150k of a $200k limit. This is capital-hungry and means small markets, but the payout is real.
+An earlier draft netted longs against shorts, `45 x shorts + 60 x max(0, longs - shorts)`. That fails when sellers close
+after buyers open: nothing stops them leaving, and the possible loss can reach 1.3 to 1.6 times the limit. Taking the
+larger side keeps the bound true whoever leaves. The cost is about a third less capacity when the two sides are balanced.
+
+The bound assumes 40% recovery and the mark at the time of the check. A lower recovery costs more, and a fall in the pool's
+value or in the mark can push an existing exposure over 20%; new risk is then refused, but nothing is force-closed.
+
+With a $1M pool, one issuer can take about $330k of bought protection. This is capital-hungry and means small markets, but
+the payout is real.
+
+A default runs in two steps. The maintainer **halts** the market: no trades, liquidations or premium, and no pool deposits
+or withdrawals in any market. The owner then **settles** it at a recovery value, or **resumes** it after a false alarm.
+Anyone can trigger each payout. Pool withdrawals stay blocked until every position is paid.
 
 | Starting risk parameter | Buyer | Seller |
 |---|---|---|
 | Initial margin (max leverage) | 10% (10x) | 20% (5x) |
 | Maintenance margin | 5% | 15% |
 
-The current UI offers 20x to both sides; that changes.
+The app offers less than the contracts allow, 8x and 4x, so a price move before the fill doesn't cause a rejection.
 
-**Changes to MUX:**
+**Changes to MUX** (all done; see `NOTICE.md` for the diff):
 
 1. Remove what we don't use: cross-chain rebalancing, muxToken debt, native-token wrapping, referrals.
 2. Replace pay-the-pool funding with the premium above. In MUX, shorts also *pay*; ours must receive.
@@ -191,5 +203,7 @@ CUSIP licence.
 
 ## 5. Trust assumptions in the MVP
 
-One publisher key, one keeper key and one admin key. A bad publisher can move prices; a dead keeper stops fills and
-liquidations. Fine for a testnet; mainnet needs several publishers, a timelock and an audit.
+One publisher key, one keeper key and one owner. A bad publisher can move prices, within a limit per print that a second
+key must lift. The keeper never supplies a price, but it chooses when to fill, so it can delay an order or pick between two
+valid prints. A dead keeper stops fills and liquidations. The owner can upgrade the perp contracts and tokens, and decides
+recovery in a default. Fine for a testnet; mainnet needs several publishers, a timelock and an audit.
