@@ -6,7 +6,7 @@ import { utils } from "ethers"
 export type Step = { k: number; date: string; feeds: Record<string, [number, number, number]>; rebalance?: Record<string, Record<string, number>> }
 export type Steps = { simulated: true; method: string; launch_weights: Record<string, Record<string, number>>; steps: Step[] }
 
-export const SIM_DIR = process.env.PILLAR_SIM_DIR || join(__dirname, "..", "app", "public", "sim")
+export const SIM_DIR = process.env.PILLAR_SIM_DIR || join(__dirname, "data")
 export const loadSteps = (dir = SIM_DIR): Steps => JSON.parse(readFileSync(join(dir, "steps.json"), "utf8"))
 
 export const feedId = (name: string) => utils.id(name)

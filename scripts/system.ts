@@ -20,6 +20,9 @@ export type Options = {
   maxAge?: number // a price older than this is not tradable
   venueHalfSpreadBps?: number
   steps?: Steps
+  publisher?: string // posts prints and rebalances baskets
+  confirmer?: string // second key for large moves
+  keeper?: string // fills orders
   log?: Log
 }
 
@@ -71,6 +74,14 @@ export async function deployFeedsAndBaskets(o: Options = {}) {
     baskets[t] = { token: token.address, vault: vault.address }
     log(`${t} basket`)
   }
+  if (o.publisher) {
+    await sent(registry.grantRole(await registry.PUBLISHER_ROLE(), o.publisher))
+    for (const t of issuers) {
+      const v = await ethers.getContractAt("BasketVault", baskets[t].vault)
+      await sent(v.grantRole(await v.REBALANCER_ROLE(), o.publisher))
+    }
+  }
+  if (o.confirmer) await sent(registry.grantRole(await registry.CONFIRMER_ROLE(), o.confirmer))
   return { deployer, issuers, steps, names: new Set(names), registry, feeds, usdc, venue, sanctions, factory, bonds, baskets }
 }
 
@@ -123,6 +134,32 @@ export async function deployAll(o: Options = {}) {
   const base = await deployFeedsAndBaskets(o)
   const perps = await deployPerps(base.usdc, base.issuers.map((t) => ({
     symbol: t, markFeed: base.feeds[`CDS.${t}.5Y.MARK`], spreadFeed: base.feeds[`CDS.${t}.5Y.SPREAD`],
-  })), { log: o.log })
-  return { ...base, ...perps }
+  })), { log: o.log, broker: o.keeper })
+  return { ...base, ...perps, reader: await make("Reader") }
+}
+export type Pillar = Awaited<ReturnType<typeof deployAll>>
+
+/** Give everything to `owner`. The deployer keeps only the pool and the order book, until the owner calls
+ *  takeOwnership() on each (MUX's safeguard against handing them to an address nobody controls). */
+export async function handOver(p: Pillar, owner: string) {
+  const me = p.deployer.address
+  const roles = async (c: Contract, names: string[]) => {
+    await sent(c.grantRole(ethers.constants.HashZero, owner))
+    for (const n of [...names, "DEFAULT_ADMIN_ROLE"]) {
+      const r = await c[n]()
+      if (await c.hasRole(r, me)) await sent(c.renounceRole(r, me))
+    }
+  }
+  await roles(p.registry, ["PUBLISHER_ROLE"])
+  await roles(p.usdc, ["MINTER_ROLE"])
+  for (const t of p.issuers) await roles(await ethers.getContractAt("BasketVault", p.baskets[t].vault), ["REBALANCER_ROLE"])
+  const tokens = [...Object.values(p.bonds), ...p.issuers.map((t) => p.baskets[t].token)]
+  for (const a of tokens) {
+    const t = await ethers.getContractAt("BackedTokenImplementation", a)
+    await sent(t.setPauser(owner)); await sent(t.transferOwnership(owner))
+  }
+  const factoryAdmin = await ethers.getContractAt("ProxyAdmin", await p.factory.proxyAdmin())
+  for (const c of [p.venue, p.factory, factoryAdmin, p.proxyAdmin, p.sanctions]) await sent(c.transferOwnership(owner))
+  await sent(p.pool.setMaintainer(owner)); await sent(p.orderBook.setMaintainer(owner))
+  await sent(p.pool.transferOwnership(owner)); await sent(p.orderBook.transferOwnership(owner))
 }

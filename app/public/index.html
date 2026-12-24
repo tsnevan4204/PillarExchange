@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pillar</title>
+<meta name="description" content="Corporate bond baskets and credit protection on Avalanche. Testnet, with simulated bonds and prices.">
+<link rel="icon" href="logo.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#app">Skip to content</a>
+<header><div class="bar">
+  <a class="logo" href="#/bonds"><img src="logo.svg" width="22" height="37" alt="">Pillar</a>
+  <nav aria-label="Main"><a href="#/bonds">Bonds</a><a href="#/trade">Trade</a><a href="#/pool">Pool</a></nav>
+  <div class="right"><span id="cash"></span><span id="wallet"></span></div>
+</div></header>
+<div class="strip"><div><span id="strip">Testnet. Bonds, dollars and prices are simulated.</span><span id="next" class="num"></span></div></div>
+<main id="app" tabindex="-1"><p class="muted">Loading</p></main>
+<footer><span id="foot"></span></footer>
+<div id="toast" role="status" aria-live="polite"></div>
+<script src="vendor/ethers.umd.min.js"></script>
+<script src="orders.js"></script>
+<script src="chain.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

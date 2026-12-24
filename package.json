@@ -5,7 +5,12 @@
   "license": "GPL-2.0-or-later",
   "scripts": {
     "build": "hardhat compile",
-    "test": "hardhat test"
+    "test": "hardhat test",
+    "abi": "hardhat run scripts/abi.ts",
+    "sizes": "node scripts/sizes.js",
+    "demo": "hardhat compile && ts-node -T scripts/demo.ts",
+    "services": "ts-node -T services/run.ts",
+    "e2e": "node test/e2e/run.js"
   },
   "devDependencies": {
     "@nomiclabs/hardhat-ethers": "^2.2.3",

@@ -2,13 +2,14 @@
 
     python -m pillar.simulate                          # write the default run
     python -m pillar.simulate --widen ORCL:100@3       # plus: Oracle widens 100bp at step 3
-    python -m pillar.simulate --out DIR --steps 120
+    python -m pillar.simulate --out DIR --steps 120    # both files to another folder
 
 SIMULATED: trades and credit spreads. REAL: the Treasury curve up to its last date (then a random walk).
 
 Outputs
   history.json   daily series and holdings up to the last real curve date, for charts
-  steps.json     the prints the publisher posts onchain, one per simulated market day after that
+  steps.json     the prints the publisher posts onchain, one per simulated market day after that. Kept out of the
+                 app's folder, so the site never serves prices that aren't onchain yet
 """
 from __future__ import annotations
 
@@ -24,6 +25,7 @@ from .universe import BY_TICKER, ISSUERS, bonds
 
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "app" / "public" / "sim"
+STEPS_OUT = ROOT / "services" / "data"
 SEED = 7
 STEPS = 250
 INSTITUTIONAL = 100_000
@@ -146,7 +148,7 @@ def current_weights(p: dict, day: pd.Timestamp) -> dict:
     return {b: _f(w, 8) for b, w in (mv / mv.sum()).items()}
 
 
-def export(res: dict, out: Path = OUT) -> tuple[dict, dict]:
+def export(res: dict, out: Path = OUT, steps_out: Path | None = None) -> tuple[dict, dict]:
     last, ref, days = res["last_real"], res["ref"], res["curve"].index
     hist = {"simulated": True, "method": issuers.METHOD_VERSION, "asof": str(last.date()), "issuers": []}
     for iss in ISSUERS:
@@ -189,9 +191,11 @@ def export(res: dict, out: Path = OUT) -> tuple[dict, dict]:
         steps.append({"k": k, "date": str(d.date()), "feeds": feeds, **({"rebalance": reb} if reb else {})})
     st = {"simulated": True, "method": issuers.METHOD_VERSION, "steps": steps,
           "launch_weights": {i.ticker: current_weights(res["issuers"][i.ticker], last) for i in ISSUERS}}
+    steps_out = steps_out or out
     out.mkdir(parents=True, exist_ok=True)
+    steps_out.mkdir(parents=True, exist_ok=True)
     (out / "history.json").write_text(json.dumps(hist, separators=(",", ":")))
-    (out / "steps.json").write_text(json.dumps(st, separators=(",", ":")))
+    (steps_out / "steps.json").write_text(json.dumps(st, separators=(",", ":")))
     return hist, st
 
 
@@ -205,16 +209,17 @@ def parse_widen(s: str) -> tuple[str, float, int]:
 
 def main() -> None:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--out", type=Path, default=OUT)
+    ap.add_argument("--out", type=Path)
     ap.add_argument("--steps", type=int, default=STEPS)
     ap.add_argument("--seed", type=int, default=SEED)
     ap.add_argument("--widen", type=parse_widen, action="append", default=[], metavar="TICKER:BP@STEP")
     a = ap.parse_args()
-    hist, st = export(run(a.steps, a.seed, a.widen), a.out)
+    out, steps_out = (a.out, a.out) if a.out else (OUT, STEPS_OUT)
+    hist, st = export(run(a.steps, a.seed, a.widen), out, steps_out)
     for i in hist["issuers"]:
         print(f"{i['ticker']}: {len(i['bonds'])} bonds, price {i['price'][-1]:.2f}, yield {i['yield'][-1]:.2f}%, "
               f"spread {i['spread'][-1]:.0f}bp, mark {i['mark'][-1]:.2f}, duration {i['duration'][-1]:.2f}")
-    print(f"{len(st['steps'])} steps from {st['steps'][0]['date']} -> {a.out}")
+    print(f"{len(st['steps'])} steps from {st['steps'][0]['date']} -> {steps_out}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,150 @@
+// Drives the real app in a browser against a local chain:  npm run e2e   (needs the playwright package)
+// Starts `scripts/demo.ts` itself, then runs separate people side by side, each with their own account.
+const { spawn } = require("child_process"), { join } = require("path"), { mkdirSync } = require("fs"), assert = require("assert")
+const { chromium, devices } = require("playwright")
+const ROOT = join(__dirname, "../.."), PORT = 5273, URL = `http://localhost:${PORT}/`, SHOTS = process.env.SHOTS
+if (SHOTS) mkdirSync(SHOTS, { recursive: true })
+const problems = [], results = []
+const near = (a, b, d, what) => assert(Math.abs(a - b) <= d, `${what}: ${a}, expected ${b} ± ${d}`)
+const money = (s) => { const m = s.replace(/,/g, "").match(/([−-]?)\+?\$([\d.]+)/); return m ? (m[1] ? -1 : 1) * Number(m[2]) : NaN }
+
+/** A browser wallet that signs with account `i` of the local chain. */
+const wallet = (i, o = {}) => ({ i, chain: "0x7a69", ...o })
+const inject = ({ i, chain }) => {
+  let allowed = false, id = 0; window.walletLog = []; window.decline = false
+  const rpc = async (method, params = []) => {
+    const r = await (await fetch("http://127.0.0.1:8545", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: ++id, method, params }) })).json()
+    if (r.error) throw Object.assign(new Error(r.error.message), r.error); return r.result
+  }
+  window.ethereum = { on() {}, async request({ method, params }) {
+    window.walletLog.push(method)
+    if (method === "eth_chainId") return chain
+    if (method === "eth_requestAccounts") allowed = true
+    if (method === "eth_accounts" || method === "eth_requestAccounts") return allowed ? [(await rpc("eth_accounts"))[i]] : []
+    if (method === "wallet_switchEthereumChain") { if (!window.knows) throw Object.assign(new Error("unknown chain"), { code: 4902 }); chain = params[0].chainId; return null }
+    if (method === "wallet_addEthereumChain") { chain = params[0].chainId; return null }
+    if (method === "eth_sendTransaction" && window.decline) throw Object.assign(new Error("User rejected the request."), { code: 4001 })
+    return rpc(method, params)
+  } }
+}
+
+async function person(browser, name, fn, o = {}) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2, ...o.device }), page = await ctx.newPage()
+  page.setDefaultTimeout(40000)
+  page.on("pageerror", (e) => problems.push(`${name}: ${e.message}`))
+  page.on("console", (m) => { if (m.type() === "error" && !o.expectErrors) problems.push(`${name}: ${m.text().slice(0, 200)}`) })
+  await page.addInitScript(() => { window.said = []; new MutationObserver((l) => l.forEach((m) => m.target.id === "toast" && m.addedNodes.forEach((x) => window.said.push(x.textContent)))).observe(document, { childList: true, subtree: true }) })
+  if (o.wallet) await page.addInitScript(inject, o.wallet)
+  const h = {
+    page, open: async (hash = "") => { await page.goto(URL + hash); await page.waitForSelector("h1") },
+    toast: (t) => page.waitForSelector(`#toast div:has-text("${t}")`), text: (s) => page.textContent(s),
+    waitText: (s, t, timeout) => page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent.includes(t), [s, t], { timeout }),
+    shot: async (f) => { if (SHOTS) { await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({ path: join(SHOTS, f + ".png"), fullPage: true }) } },
+    funds: async () => { if (await page.$("#connect")) await page.click("#connect"); await page.click("#faucet"); await h.waitText("#bal", "$100,000.00") },
+    go: async (hash) => { await page.evaluate((x) => { location.hash = x }, hash); await page.waitForTimeout(150) },
+    cell: (row, col) => page.textContent(`#table tbody tr:nth-child(${row}) td:nth-child(${col})`),
+    fits: async (what) => { const w = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]); assert(w[0] <= w[1], `${what} is ${w[0]}px wide on a ${w[1]}px screen`) },
+  }
+  const t = Date.now()
+  try { await fn(h); results.push([true, name, Date.now() - t]) }
+  catch (e) { results.push([false, name, Date.now() - t, e.message.split("\n").slice(0, 4).join(" | ") + ` [app said: ${await page.evaluate(() => window.said.join(" / ")).catch(() => "")}] [err: ${await page.textContent("#err").catch(() => "")}]`]); await page.screenshot({ path: join(SHOTS || "/tmp", "failed-" + name.replace(/\W+/g, "-") + ".png") }).catch(() => {}) }
+  finally { await ctx.close() }
+}
+
+const journeys = {
+  async "buys Oracle bonds, hedges them, and the spread jumps"(h) {
+    const { page } = h
+    await h.open(); await h.shot("bonds"); await h.funds()
+    await page.click("text=Oracle"); await page.fill("#amt", "20,000"); await page.click("#go"); await h.toast("Order placed")
+    await h.waitText("#pending", "$20,000.00"); await h.toast("Bought"); await page.waitForSelector("#hedge a"); await page.waitForFunction(() => !document.querySelector("#pending").textContent)
+    const value = money(await h.text("#hedge h3")); near(value, 19980, 25, "basket value after buying")
+    await page.click("#hedge a"); await page.waitForSelector("#size")
+    const size = Number((await page.inputValue("#size")).replace(/,/g, "")); near(size, 36000, 3500, "suggested hedge")
+    assert(await page.isHidden("#limbox"), "limit field is hidden for a next-price order")
+    await page.click("#go"); await h.toast("Order placed"); await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "Waiting for the next price")
+    await h.toast("Order filled: ORCL"); await page.click("#list button:has-text('Positions')"); await h.waitText("#table", "Oracle")
+    await page.waitForFunction(() => parseFloat(document.querySelector("#stats b").textContent) > 190); await page.waitForTimeout(300) // the 100bp jump
+    const pnl = money(await h.cell(1, 5)); assert(pnl > 1200 && pnl < 1900, `hedge gained ${pnl}`); await h.shot("trade")
+    await h.go("#/bonds/ORCL"); const after = money(await h.text("#hedge h3")), lost = value - after
+    assert(pnl / lost > 0.75 && pnl / lost < 1.3, `hedge gained ${pnl}, basket lost ${lost}`); await h.shot("basket")
+    await h.go("#/trade/ORCL"); await page.click("#table button:has-text('Close')"); await h.toast("Position closed"); await h.waitText("#table", "No positions")
+    await page.click("#list button:has-text('Activity')"); await h.waitText("#table", "Closed"); await h.waitText("#table", "Opened"); near(money(await h.cell(1, 4)), pnl, 250, "profit in the activity list")
+    await h.go("#/bonds/ORCL"); await page.click("#side button:has-text('Redeem')"); await page.click("#max"); await page.click("#go"); await h.toast("Order placed"); await h.toast("Redeemed")
+    await page.waitForFunction(() => !document.querySelector("#hedge").textContent); const end = money(await h.text("#bal")); near(end, 100000 - lost + pnl, 450, "cash at the end")
+  },
+
+  async "uses a wallet on the wrong network, declines, then sells protection with a limit"(h) {
+    const { page } = h
+    await h.open("#/trade/AAPL"); assert.equal((await h.text("#go")).trim(), "Connect to trade")
+    await h.funds(); const log = await page.evaluate(() => window.walletLog.join()); assert(log.includes("wallet_switchEthereumChain") && log.includes("wallet_addEthereumChain"), log)
+    await page.click("#side button:has-text('Sell')"); assert.equal(await page.getAttribute("#lev", "max"), "4"); assert((await h.text("#def")).includes("−"), "a default is shown as a loss")
+    await page.evaluate(() => { window.decline = true }); await page.click("#go"); await h.toast("You declined"); await page.evaluate(() => { window.decline = false })
+    await page.fill("#size", "2,000,000"); await h.waitText("#err", "can take"); assert(await page.isDisabled("#go"))
+    await page.fill("#size", "200000"); await page.fill("#lev", "1"); await h.waitText("#err", "enough test USDC"); await page.fill("#lev", "4"); await page.fill("#size", "abc"); assert(await page.isDisabled("#go")); await page.fill("#size", "10000")
+    await page.click("#kind button:has-text('Limit')"); await page.fill("#lim", "400"); await page.click("#go"); await h.toast("Limit order placed")
+    await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "Waiting for your limit", 60000); assert(await page.isDisabled("#table button"), "can't cancel in the first five minutes")
+    await page.click("#kind button:has-text('Next price')"); await page.click("#go"); await h.toast("Order filled: AAPL"); await page.click("#list button:has-text('Positions')"); await h.waitText("#table", "Selling protection")
+    await page.click("#faucet"); await h.toast("once an hour")
+    await page.reload(); await page.waitForSelector("#connect")
+  },
+
+  async "deposits in the pool and withdraws"(h) {
+    const { page } = h
+    await h.open("#/pool"); await h.funds(); await page.fill("#amt", "50000"); await page.click("#go"); await h.toast("Deposit placed"); await h.waitText("#pending", "Deposit $50,000.00")
+    await h.toast("Deposit added"); await page.waitForFunction(() => /\$4[89],|\$50,/.test(document.querySelector("#stats").textContent)); await h.shot("pool")
+    await page.click("#side button:has-text('Withdraw')"); await page.click("#max"); await page.click("#go"); await h.toast("Withdrawal placed"); await h.toast("Withdrawal paid")
+    near(money(await h.text("#bal")), 99900, 150, "cash after a round trip")
+  },
+
+  async "reads every page on a phone"(h) {
+    const { page } = h
+    for (const [hash, name] of [["#/bonds", "bonds"], ["#/bonds/AAPL", "basket"], ["#/trade/CRWV", "trade"], ["#/pool", "pool"]]) {
+      await h.go(hash).catch(() => {}); if (hash === "#/bonds") await h.open(hash); await page.waitForTimeout(600); await h.fits(name); await h.shot("phone-" + name)
+    }
+    await h.funds(); await h.go("#/trade/CRWV"); await page.fill("#size", "5000"); await page.tap("#go"); await h.toast("Order filled: CRWV"); await h.waitText("#table", "CoreWeave"); await h.fits("trade with a position")
+  },
+
+  async "works with the keyboard and names every control"(h) {
+    const { page } = h
+    await h.open("#/trade/AAPL"); await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => document.activeElement.textContent), "Skip to content")
+    for (const hash of ["#/bonds", "#/bonds/CRWV", "#/trade/AAPL", "#/pool"]) {
+      await h.go(hash); await page.waitForTimeout(200)
+      const bad = await page.$$eval("button,a,input", (all) => all.filter((e) => !(e.textContent.trim() || e.getAttribute("aria-label") || e.closest("label") || (e.id && document.querySelector(`label[for="${e.id}"]`)))).map((e) => e.outerHTML))
+      assert.deepEqual(bad, [], hash); assert.equal(await page.$$eval("h1", (x) => x.length), 1)
+    }
+    await h.go("#/bonds/ZZZ"); await h.waitText("h1", "Corporate bonds"); await h.go("#/trade/ORCL?size=<img>"); await h.waitText("h1", "Oracle"); assert.equal(await page.inputValue("#size"), "10,000")
+  },
+
+  async "says so when the network or the deployment is missing"(h) {
+    const { page } = h
+    await h.open(); await page.waitForSelector("#rows tr"); await page.route("http://127.0.0.1:8545/", (r) => r.abort()); await h.waitText("#strip", "Can't reach the network"); assert(await page.$("#rows tr"), "last prices stay")
+    await page.unroute("http://127.0.0.1:8545/"); await h.waitText("#strip", "Testnet"); await page.route("**/deployment.json", (r) => r.fulfill({ status: 404 })); await page.reload(); await h.waitText("h1", "Not deployed")
+  },
+}
+
+async function creditEvent(h) {
+  const { page } = h, demo = async (step) => { const r = await fetch(`${URL}demo/CRWV/${step}`, { method: "POST" }); assert.equal(r.status, 200, await r.text()) }
+  await h.open("#/trade/CRWV"); await h.funds(); await page.fill("#size", "20000"); await page.click("#go"); await h.toast("Order filled: CRWV"); await h.waitText("#table", "CoreWeave")
+  const cash = money(await h.text("#bal")), margin = money(await h.cell(1, 7)), entry = Number((await h.cell(1, 4)).split("/")[0])
+  await demo("halt"); await h.waitText("#state", "Halted"); await h.waitText("#err", "closed to new trades"); assert(!(await page.$("#table tbody button")), "nothing to press while halted")
+  await demo("settle"); await h.waitText("#state", "Settled at 160.00"); await h.shot("default")
+  await page.waitForFunction((c) => Number(document.querySelector("#bal").textContent.replace(/[$,]/g, "")) > c + 1000, cash) // the keeper pays it out
+  near(money(await h.text("#bal")) - cash, margin + 200 * (160 - entry), 5, "payout"); await h.toast("paid out"); await h.waitText("#table", "No positions")
+}
+
+async function main() {
+  const demo = spawn("node", [join(ROOT, "node_modules/ts-node/dist/bin.js"), "-T", "scripts/demo.ts"], { cwd: ROOT, env: { ...process.env, PORT, PILLAR_PRINT_EVERY: "7" } })
+  let out = ""; demo.stdout.on("data", (x) => { out += x }); demo.stderr.on("data", (x) => { out += x })
+  const browser = await chromium.launch()
+  try {
+    while (!out.includes("running at")) { if (demo.exitCode !== null) throw new Error(out); await new Promise((r) => setTimeout(r, 100)) }
+    const o = { 1: { wallet: wallet(11, { chain: "0x1" }) }, 2: { wallet: wallet(12) }, 3: { device: devices["iPhone 13"], wallet: wallet(13) }, 5: { expectErrors: true } }
+    await Promise.all(Object.entries(journeys).map(([name, fn], i) => person(browser, name, fn, o[i])))
+    await person(browser, "is paid when CoreWeave defaults", creditEvent, { wallet: wallet(14) }) // last: it freezes the pool for a while
+  } finally { await browser.close(); demo.kill() }
+  for (const [ok, name, ms, why] of results) console.log(`${ok ? "ok  " : "FAIL"} ${name} (${(ms / 1000).toFixed(0)}s)${why ? "\n       " + why : ""}`)
+  if (problems.length) console.log("errors in the browser:\n" + [...new Set(problems)].join("\n"))
+  if (/error, will retry/.test(out)) console.log(out.split("\n").filter((l) => /error/.test(l)).join("\n"))
+  if (problems.length || results.some((r) => !r[0])) process.exitCode = 1
+}
+main().catch((e) => { console.error(e); process.exit(1) })
