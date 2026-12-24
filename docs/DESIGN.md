@@ -1,0 +1,195 @@
+# Pillar MVP: system design
+
+Target: Avalanche Fuji testnet (C-Chain, chain ID 43113), with mock USDC, mock bond tokens and simulated prices.
+Everything else (index maths, CDS maths, margin, funding, liquidation, credit events) is real working logic.
+
+## 1. What the MVP must demonstrate
+
+1. A Pillar feed is live onchain and any contract can read it through the standard Chainlink interface.
+2. A user buys an issuer basket (for example "AAPL Debt") with mock USDC and receives a token backed by mock bonds.
+3. The user hedges it with a CDS perp. When the spread widens, the basket loses and the perp gains.
+4. Another user sells protection and earns the premium. Buyers and sellers net; the LP pool covers only the remainder.
+5. An issuer defaults: the market halts, settles at the recovery value, and protection buyers are paid.
+
+Out of scope: real custody, MarketAxess/Tradeweb routing, prime brokerage, basket (multi-issuer) CDS, a limit order
+book, mainnet.
+
+## 2. What we reuse
+
+| Source | Licence | Decision |
+|---|---|---|
+| **`tsnevan4204/bonds`**, branch `claude/magical-mayer-osj7pg` (not on `main`) | ours | **Use.** Issuer index, 5-year CDS maths and the product UI already exist for 10 issuers. All 30 tests pass. |
+| **MUX protocol** | GPL-2.0-or-later | **Fork as the perp engine.** Small, LP pool as counterparty, keeper-filled orders, reads a Chainlink-style 8-decimal feed, already has a base funding rate. |
+| **Backed token** | MIT | **Use** for mock bonds and basket tokens. **Adapt** `BackedOracle` as the feed contract. |
+| **Perennial v2** | Apache-2.0, except `Market.sol` and `MarketFactory.sol` (BUSL-1.1) | **Borrow ideas only:** makers absorb net skew, skew-driven funding. |
+| **GMX Synthetics** | BUSL-1.1 until 31 Aug 2026, GPL-2.0-or-later since | **Reference** for Avalanche configuration and keeper patterns. Fallback engine. |
+| **ERC-3643 (T-REX)** | GPL-3.0 | **Later**, for real securities with KYC. Not needed for mocks. |
+
+### Why MUX and not Perennial
+
+Perennial's mechanics are the closest match to the product, but the two contracts we could not do without are the two
+under BUSL. Its README says they were chosen "so as not to permit a full protocol redeployment", and the repository
+states no change date. It could be used for a testnet demo, but going live would need a licence from them or a rewrite.
+MUX can go to mainnet, provided we keep our modified contracts open source.
+
+GMX is now legally usable too, and more proven, but it is about 295 Solidity files and we would have to change its
+3,375-line `MarketUtils.sol` to add a CDS premium. MUX's trading core is about 2,500 lines.
+
+### What we checked by running it
+
+- MUX's published HEAD does **not** compile: `OrderBook.sol` fails with "stack too deep". Removing a duplicated two-line
+  check in `_fillLiquidityOrder` fixes it. After that, all **89** of its tests pass.
+- `OrderBook` is 24,084 bytes against the 24,576-byte contract limit, so features we don't need must come out before
+  anything goes in.
+- Perennial, GMX, Backed and ERC-3643 were read, not run.
+- MUX has one audit in its repo (CertiK, June 2022). Our changes are not covered by it.
+
+## 3. Architecture
+
+```mermaid
+flowchart LR
+  subgraph Offchain
+    SIM[Simulated bond trades] --> PIPE[Index and CDS pipeline<br/>from the bonds repo]
+    FRED[Treasury curve, FRED] --> PIPE
+    PIPE --> PUB[Publisher]
+    KEEP[Keeper: fills, funding,<br/>liquidations]
+  end
+  subgraph Avalanche C-Chain
+    PUB --> FEED[Pillar feeds]
+    FEED --> VAULT[Basket vault]
+    FEED --> PERP[CDS perp engine]
+    LP[LP pool, PLP token] <--> PERP
+    VAULT --> BOND[Mock bond tokens]
+    KEEP --> PERP
+    KEEP --> VAULT
+  end
+  UI[Web app] --> VAULT
+  UI --> PERP
+  UI --> LP
+  EXT[Other venues] --> FEED
+```
+
+### 3.1 Feeds (product 1)
+
+One contract per series, exposing Chainlink's `latestRoundData()`, plus a registry that looks them up by name.
+
+| Series | Meaning | Used by |
+|---|---|---|
+| `PILLAR.<T>.PRICE` | Issuer basket, total return, base 100 | Basket vault |
+| `PILLAR.<T>.YIELD`, `.DURATION` | Basket analytics | UI, hedge sizing |
+| `CDS.<T>.5Y.SPREAD` | 5-year par spread, bp | Premium, UI |
+| `CDS.<T>.5Y.MARK` | Protection price in points (3.3) | Perp engine |
+
+Each update also carries `status` (OK, STALE, HALTED), the number of bonds that traded, and the methodology version.
+
+Changes from `BackedOracle`:
+
+- It silently **clamps** any move over 10%. That would hide exactly the event a credit feed exists to report. Ours
+  rejects the update and requires a second key to confirm a large move.
+- Minimum interval becomes configurable (it is fixed at one hour).
+
+### 3.2 Issuer basket (product 2)
+
+The methodology you said was still open is already implemented in `bonds/bondfeed/feeds/issuers.py`. We adopt it as v1:
+
+| Question | v1 rule |
+|---|---|
+| Eligible bonds | Fixed-coupon senior, no convertibles, at least $250M, at least 1 year to maturity, traded in the last month |
+| Weights | Market value, reset monthly |
+| Maturities | A bond leaves at the first rebalance with under 1 year left |
+| New issues | Join at the next monthly rebalance |
+| Coupons, accrued interest | Full (dirty) prices; coupons held as cash and reinvested at month end |
+| Bonds that didn't trade | Last spread, moved by the issuer's other bonds |
+
+`BasketVault` takes mock USDC, buys mock bond tokens in index weights through a `MockBondVenue` (the stand-in for the
+MarketAxess/Tradeweb router) and issues a basket token. Reserves are readable onchain. Bonds and baskets use the Backed
+token; its `SanctionsList` hook lets us plug in an allowlist later without changing the token.
+
+### 3.3 CDS perp (product 3)
+
+**Contract.** One unit is $100 of protection.
+
+```
+mark = 100 + (spread - 1%) x risky annuity     (spread as a decimal, mark in points)
+```
+
+The buyer gains when the mark rises. The annuity comes from the existing CDS maths: 4.33 at 100bp, 3.86 at 400bp.
+
+On $10,000, a 100bp widening pays about **$420-430**, not $500, because risky annuity is below bond duration. To offset a
+basket with 5 years of spread duration the user needs about **1.16x** its value in protection. The UI should size this
+hedge automatically.
+
+**The 1% reference coupon must stay fixed per market.** The pipeline currently switches it from 1% to 5% when an issuer
+is downgraded to high yield. That is right for quoting, but it would jump the mark by about 16 points with no change in
+spread and liquidate people.
+
+**Premium.** Buyers pay the current 5-year spread, accrued continuously, plus a skew adjustment:
+
+```
+rate      = max(0, spread + k x (longs - shorts) / cap)
+longs pay   rate x longs
+shorts get  rate x shorts
+LP pool     rate x (longs - shorts)       (it pays when shorts are larger)
+```
+
+These sum to zero, so no one is paid from nowhere. The base has to be the running **spread**, not the fixed coupon that
+`FEEDS.md` suggests for the index product: the mark never rolls toward maturity, so charging only the coupon would
+overcharge buyers of safe names and undercharge buyers of risky ones.
+
+**Execution at the next price.** Bond feeds are slow, so filling at the last price would let anyone who has read the news
+trade against LPs at a stale level. Orders fill only against a price published *after* the order was placed, and
+exactly at the feed price, so the keeper has no pricing discretion. Baskets work the same way.
+
+**Default.** This is the largest design risk. At 40% recovery the mark jumps to 160 points. A seller at 5x has posted 20,
+so the other 40 falls on the LP pool, and the pool also owes on its own net position. Rather than cap the payout, we cap
+exposure. For each issuer:
+
+```
+45 x short units + 60 x max(0, long units - short units) <= 20% of LP pool value
+```
+
+(45 = the 60-point loss less the 15 points of maintenance margin.) With a $1M pool, $300k of longs against $200k of
+shorts uses $150k of a $200k limit. This is capital-hungry and means small markets, but the payout is real.
+
+| Starting risk parameter | Buyer | Seller |
+|---|---|---|
+| Initial margin (max leverage) | 10% (10x) | 20% (5x) |
+| Maintenance margin | 5% | 15% |
+
+The current UI offers 20x to both sides; that changes.
+
+**Changes to MUX:**
+
+1. Remove what we don't use: cross-chain rebalancing, muxToken debt, native-token wrapping, referrals.
+2. Replace pay-the-pool funding with the premium above. In MUX, shorts also *pay*; ours must receive.
+3. Separate margin rates for buyers and sellers.
+4. Next-price execution, and a staleness check: MUX reads `latestAnswer()` without checking its age.
+5. LP token price computed onchain. MUX trusts a number from its keeper.
+6. Credit events: halt, final settlement price, close-only.
+7. The exposure cap.
+
+### 3.4 Web app
+
+Port the existing Pillar UI (`pillar_app_template.html`) and replace its browser-only state with contract calls. Its
+order book is randomly generated, and this engine has no book, so that panel becomes pool depth, long/short balance and
+the current premium. New screens: LP deposit, faucet, one-click "hedge this basket".
+
+## 4. Data and legal constraints
+
+**The existing feed history cannot go onchain.** It is built from TRACE via WRDS, which is academic-only with no
+redistribution; your own README says so. Publishing it to a public chain is redistribution. This is separate from the
+CUSIP licence.
+
+- **MVP:** simulated trades run through the *real* pipeline, on the real public Treasury curve, labelled "simulated" in
+  the UI. No CUSIPs; we use our own bond IDs.
+- **Selling feeds:** needs TRACE under a FINRA agreement. Search excerpts of FINRA's derived-data page suggest fees apply
+  to real-time values representing an *individual* security, which may leave a daily issuer index outside. We could not
+  open the page to confirm. **Ask FINRA in writing; this decides whether the feed business works.**
+- **Before mainnet:** a single-company CDS perp is probably a security-based swap in the US, which cannot simply be
+  offered to retail. A broad basket may be treated differently. Needs a lawyer; it does not block a testnet with no real
+  money.
+
+## 5. Trust assumptions in the MVP
+
+One publisher key, one keeper key and one admin key. A bad publisher can move prices; a dead keeper stops fills and
+liquidations. Fine for a testnet; mainnet needs several publishers, a timelock and an audit.
