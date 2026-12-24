@@ -38,7 +38,6 @@ Defaults are what will be built unless you say otherwise.
 
 | Need | For | Notes |
 |---|---|---|
-| Approve network access to the Avalanche RPC hosts | Phase 6 | A prompt in the session |
 | A wallet **address** to own the contracts | Phase 6 | Address only. Never send a private key or seed phrase |
 | About 2 test AVAX from the Fuji faucet, sent to a deployer address we generate | Phase 6 | Free. The deployer is throwaway and hands ownership to your address |
 | Somewhere to run the publisher and keeper | After phase 6 | Any small server; this session's machine is temporary |
