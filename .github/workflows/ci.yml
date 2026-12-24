@@ -10,3 +10,12 @@ jobs:
       - run: npm ci --legacy-peer-deps
       - run: npx hardhat compile
       - run: npx hardhat test --no-compile
+  pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12", cache: pip, cache-dependency-path: pipeline/requirements.txt }
+      - run: pip install -r pipeline/requirements.txt
+      - run: python -m pytest -q
+        working-directory: pipeline
