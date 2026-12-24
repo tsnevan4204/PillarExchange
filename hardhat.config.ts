@@ -12,7 +12,7 @@ if (proxy) process.env.http_proxy ??= proxy
 const keys = existsSync(".local/keys.json") ? JSON.parse(readFileSync(".local/keys.json", "utf8")) : {}
 const FUJI = "https://api.avax-test.network/ext/bc/C/rpc"
 // PILLAR_FORK=1 npx hardhat node  runs a private copy of Fuji, for rehearsing a deployment
-const fork = process.env.PILLAR_FORK ? { chainId: 43113, forking: { url: FUJI }, chains: { 43113: { hardforkHistory: { london: 0 } } } } : {}
+const fork = process.env.PILLAR_FORK ? { chainId: 43113, forking: { url: process.env.PILLAR_FUJI_RPC || FUJI }, chains: { 43113: { hardforkHistory: { london: 0 } } } } : {}
 
 const optimizer = { enabled: true, runs: 200 }
 
@@ -20,7 +20,7 @@ module.exports = {
   networks: {
     hardhat: fork,
     fuji: { url: process.env.PILLAR_FUJI_RPC || FUJI, chainId: 43113, accounts: keys.deployer ? [keys.deployer] : [] },
-    rehearsal: { url: "http://127.0.0.1:8545", chainId: 43113, accounts: keys.deployer ? [keys.deployer] : [] }, // the fork above
+    rehearsal: { url: "http://127.0.0.1:8545", chainId: 43113, timeout: 180000, accounts: keys.deployer ? [keys.deployer] : [] }, // the fork above, which can be slow to fetch state
   },
   etherscan: { // Snowtrace needs no real key
     apiKey: { avalancheFujiTestnet: process.env.SNOWTRACE_API_KEY || "snowtrace" },
