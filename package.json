@@ -10,7 +10,7 @@
     "sizes": "node scripts/sizes.js",
     "demo": "hardhat compile && ts-node -T scripts/demo.ts",
     "services": "ts-node -T services/run.ts",
-    "e2e": "node test/e2e/run.js",
+    "e2e": "node e2e/run.js",
     "keys": "ts-node -T scripts/keys.ts",
     "rehearse": "ts-node -T scripts/rehearse.ts",
     "deploy:fuji": "bash scripts/fuji.sh",

@@ -2,7 +2,7 @@
 // Starts `scripts/demo.ts` itself, then runs separate people side by side, each with their own account.
 const { spawn } = require("child_process"), { join } = require("path"), { mkdirSync } = require("fs"), assert = require("assert")
 const { chromium, devices } = require("playwright")
-const ROOT = join(__dirname, "../.."), PORT = 5273, URL = `http://localhost:${PORT}/`, SHOTS = process.env.SHOTS
+const ROOT = join(__dirname, ".."), PORT = 5273, URL = `http://localhost:${PORT}/`, SHOTS = process.env.SHOTS
 if (SHOTS) mkdirSync(SHOTS, { recursive: true })
 const problems = [], results = []
 const near = (a, b, d, what) => assert(Math.abs(a - b) <= d, `${what}: ${a}, expected ${b} ± ${d}`)
