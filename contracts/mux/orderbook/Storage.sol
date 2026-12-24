@@ -6,8 +6,6 @@ import "@openzeppelin/contracts-upgradeable/proxy/utils/Initializable.sol";
 import "@openzeppelin/contracts-upgradeable/utils/structs/EnumerableSetUpgradeable.sol";
 import "../components/SafeOwnableUpgradeable.sol";
 import "../interfaces/ILiquidityPool.sol";
-import "../interfaces/IWETH9.sol";
-import "../interfaces/INativeUnwrapper.sol";
 import "../libraries/LibOrder.sol";
 
 contract Storage is Initializable, SafeOwnableUpgradeable {
@@ -38,10 +36,6 @@ contract Storage is Initializable, SafeOwnableUpgradeable {
         return _storage.liquidityLockPeriod;
     }
 
-    function rebalancers(address rebalancer) external view returns (bool) {
-        return _storage.rebalancers[rebalancer];
-    }
-
     function isPositionOrderPaused() external view returns (bool) {
         return _storage.isPositionOrderPaused;
     }
@@ -60,10 +54,6 @@ contract Storage is Initializable, SafeOwnableUpgradeable {
 
     function maintainer() external view returns (address) {
         return _storage.maintainer;
-    }
-
-    function referralManager() external view returns (address) {
-        return _storage.referralManager;
     }
 
     function positionOrderExtras(uint64 orderId) external view returns (PositionOrderExtra memory) {

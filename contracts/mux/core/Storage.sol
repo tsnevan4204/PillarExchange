@@ -10,17 +10,10 @@ import "./Types.sol";
 import "./Events.sol";
 
 contract Storage is Initializable, SafeOwnableUpgradeable, Events {
-    using LibAsset for Asset;
-
     LiquidityPoolStorage internal _storage;
 
     modifier onlyOrderBook() {
         require(_msgSender() == _storage.orderBook, "BOK"); // can only be called by order BOoK
-        _;
-    }
-
-    modifier onlyLiquidityManager() {
-        require(_storage.liquidityManager[_msgSender()], "LQM"); // can only be called by LiQuidity Manager
         _;
     }
 
@@ -36,22 +29,18 @@ contract Storage is Initializable, SafeOwnableUpgradeable, Events {
         emit UpdateSequence(_storage.sequence);
     }
 
-    function _updateBrokerTransactions() internal {
-        unchecked {
-            _storage.brokerTransactions += 1;
-        }
-    }
-
     function _blockTimestamp() internal view virtual returns (uint32) {
         return uint32(block.timestamp);
     }
 
-    function _hasAsset(uint8 assetId) internal view returns (bool) {
-        return assetId < _storage.assets.length;
+    function _usdc() internal view returns (Asset storage) {
+        return _storage.assets[0];
     }
 
-    function _isStable(uint8 tokenId) internal view returns (bool) {
-        return _storage.assets[tokenId].isStable();
+    function _market(uint8 assetId) internal view returns (Asset storage market) {
+        require(assetId < _storage.assets.length, "LST"); // the asset is not LiSTed
+        market = _storage.assets[assetId];
+        require(market.state != MarketState.None, "MKT"); // not a MarKeT
     }
 
     bytes32[50] internal _gap;

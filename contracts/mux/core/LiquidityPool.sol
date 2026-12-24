@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.10;
 
-import "./Storage.sol";
-import "./LiquidityPoolHop1.sol";
-import "./LiquidityPoolHop2.sol";
+import "./Trade.sol";
+import "./Getter.sol";
+import "./Liquidity.sol";
+import "./Admin.sol";
 
-/**
- * @dev LiquidityPool uses ChainedProxy pattern, where the external requests call TransparentProxy first, and jump to
- *      hop1, if the function is not implemented in hop1, it fallbacks to hop2.
- *
- *      requests -> TransparentProxy -> LiquidityPoolHop1 -> LiquidityPoolHop2
- *
- *      The real logic are all in LiquidityPoolHop1 and LiquidityPoolHop2. LiquidityPool is only used for generating
- *      typechain and tests.
- */
-contract LiquidityPool is Storage, LiquidityPoolHop1, LiquidityPoolHop2 {
-
+/// @notice Holds trader collateral and LP money, and is the other side of every credit-protection position.
+///         Fork of MUX's LiquidityPool. Without rebalancing, debt tokens, borrowing and native-token wrapping it fits in
+///         one contract, so MUX's two-hop proxy is gone.
+contract LiquidityPool is Trade, Getter, Liquidity, Admin {
+    function initialize(address lpToken, address orderBook, address vault) external initializer {
+        __SafeOwnable_init();
+        _storage.lpToken = lpToken;
+        _storage.orderBook = orderBook;
+        _storage.vault = vault;
+        _storage.maintainer = owner();
+    }
 }

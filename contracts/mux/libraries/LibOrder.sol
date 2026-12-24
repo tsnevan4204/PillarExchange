@@ -11,8 +11,7 @@ library LibOrder {
     uint8 constant POSITION_WITHDRAW_ALL_IF_EMPTY = 0x20; // this flag means auto withdraw all collateral if position.size == 0
     uint8 constant POSITION_TRIGGER_ORDER = 0x10; // this flag means this is a trigger order (ex: stop-loss order). otherwise this is a limit order (ex: take-profit order)
     uint8 constant POSITION_TPSL_STRATEGY = 0x08; // for open-position-order, this flag auto place take-profit and stop-loss orders when open-position-order fills.
-    //                                               for close-position-order, this flag means ignore limitPrice and profitTokenId, and use extra.tpPrice, extra.slPrice, extra.tpslProfitTokenId instead.
-    uint8 constant POSITION_SHOULD_REACH_MIN_PROFIT = 0x04; // this flag is used to ensure that either the minProfitTime is met or the minProfitRate ratio is reached when close a position. only available when minProfitTime > 0.
+    //                                               for close-position-order, this flag means ignore limitPrice and use extra.tpPrice, extra.slPrice instead.
 
     // order data[1] SHOULD reserve lower 64bits for enumIndex
     bytes32 constant ENUM_INDEX_BITS = bytes32(uint256(0xffffffffffffffff));
@@ -180,37 +179,6 @@ library LibOrder {
         order.placeOrderTime = uint32(bytes4(data[1] << 160));
     }
 
-    // check Types.RebalanceOrder for schema
-    function encodeRebalanceOrder(
-        uint64 orderId,
-        address rebalancer,
-        uint8 tokenId0,
-        uint8 tokenId1,
-        uint96 rawAmount0, // erc20.decimals
-        uint96 maxRawAmount1, // erc20.decimals
-        bytes32 userData
-    ) internal pure returns (bytes32[3] memory data) {
-        data[0] = bytes32(
-            (uint256(uint160(rebalancer)) << 96) |
-                (uint256(tokenId0) << 88) |
-                (uint256(tokenId1) << 80) |
-                (uint256(orderId) << 8) |
-                uint256(OrderType.RebalanceOrder)
-        );
-        data[1] = bytes32((uint256(rawAmount0) << 160) | (uint256(maxRawAmount1) << 64));
-        data[2] = userData;
-    }
-
-    // check Types.RebalanceOrder for schema
-    function decodeRebalanceOrder(bytes32[3] memory data) internal pure returns (RebalanceOrder memory order) {
-        order.rebalancer = address(bytes20(data[0]));
-        order.tokenId0 = uint8(bytes1(data[0] << 160));
-        order.tokenId1 = uint8(bytes1(data[0] << 168));
-        order.rawAmount0 = uint96(bytes12(data[1]));
-        order.maxRawAmount1 = uint96(bytes12(data[1] << 96));
-        order.userData = data[2];
-    }
-
     function isOpenPosition(PositionOrder memory order) internal pure returns (bool) {
         return (order.flags & POSITION_OPEN) != 0;
     }
@@ -229,9 +197,5 @@ library LibOrder {
 
     function isTpslStrategy(PositionOrder memory order) internal pure returns (bool) {
         return (order.flags & POSITION_TPSL_STRATEGY) != 0;
-    }
-
-    function shouldReachMinProfit(PositionOrder memory order) internal pure returns (bool) {
-        return (order.flags & POSITION_SHOULD_REACH_MIN_PROFIT) != 0;
     }
 }

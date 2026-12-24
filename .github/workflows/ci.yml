@@ -9,6 +9,7 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci --legacy-peer-deps
       - run: npx hardhat compile
+      - run: node scripts/sizes.js
       - run: npx hardhat test --no-compile
   pipeline:
     runs-on: ubuntu-latest

@@ -73,3 +73,56 @@ export async function deployFeedsAndBaskets(o: Options = {}) {
   }
   return { deployer, issuers, steps, names: new Set(names), registry, feeds, usdc, venue, sanctions, factory, bonds, baskets }
 }
+
+// ------------------------------------------------------------------ credit protection
+/** Terms of one market. Rates are 1e5, sizes are units of $100 of protection. */
+export const MARKET = {
+  maxPriceAge: 4 * 86400, skewRate: 2000, // 2% a year when longs fill the market
+  longInitialMarginRate: 10000, longMaintenanceMarginRate: 5000, // buyers: 10x
+  shortInitialMarginRate: 20000, shortMaintenanceMarginRate: 15000, // sellers: 5x, because a default hits them at once
+  positionFeeRate: 50, liquidationFeeRate: 500,
+  jumpPrice: ethers.utils.parseEther("160"), // 40% recovery
+  maxLongPositionSize: ethers.utils.parseEther("5000"), maxShortPositionSize: ethers.utils.parseEther("5000"),
+}
+
+export async function deployPerps(
+  usdc: Contract,
+  markets: { symbol: string; markFeed: string; spreadFeed: string; terms?: Partial<typeof MARKET> }[],
+  o: { vault?: string; broker?: string; log?: Log } = {},
+) {
+  const [deployer] = await ethers.getSigners(), log = o.log ?? (() => {})
+  const proxyAdmin = await make("ProxyAdmin")
+  const proxied = async (name: string, libraries = {}) => {
+    const impl = await make(name, [], libraries)
+    return ethers.getContractAt(name, (await make("BackedTokenProxy", [impl.address, proxyAdmin.address, "0x"])).address)
+  }
+  const lpToken = await make("MlpToken")
+  await sent(lpToken.initialize("Pillar LP (test)", "PLP"))
+  const market = await make("LibMarket")
+  const pool = await proxied("LiquidityPool", { "contracts/mux/libraries/LibMarket.sol:LibMarket": market.address })
+  const lib = await make("LibOrderBook")
+  const orderBook = await proxied("OrderBook", { "contracts/mux/libraries/LibOrderBook.sol:LibOrderBook": lib.address })
+  // if someone else initializes a proxy first, these revert and the deployment stops
+  await sent(pool.initialize(lpToken.address, orderBook.address, o.vault ?? deployer.address))
+  await sent(orderBook.initialize(pool.address, lpToken.address))
+  await sent(lpToken.transfer(pool.address, await lpToken.balanceOf(deployer.address)))
+  await sent(orderBook.addBroker(o.broker ?? deployer.address))
+  await sent(orderBook.setOrderTimeout(86400, 30 * 86400, 300))
+  await sent(pool.setNumbers(100, 20000)) // 0.1% to add or remove liquidity; one default may cost 20% of the pool
+  await sent(pool.addAsset(ethers.utils.formatBytes32String("USDC"), 6, usdc.address))
+  for (const [i, m] of markets.entries()) {
+    await sent(pool.addAsset(ethers.utils.formatBytes32String(m.symbol), 18, ethers.constants.AddressZero))
+    await sent(pool.setMarket(i + 1, { ...MARKET, ...m.terms, markFeed: m.markFeed, spreadFeed: m.spreadFeed }))
+    await sent(orderBook.setLotSize(i + 1, ethers.utils.parseEther("0.01")))
+    log(`${m.symbol} protection market`)
+  }
+  return { proxyAdmin, lpToken, pool, orderBook }
+}
+
+export async function deployAll(o: Options = {}) {
+  const base = await deployFeedsAndBaskets(o)
+  const perps = await deployPerps(base.usdc, base.issuers.map((t) => ({
+    symbol: t, markFeed: base.feeds[`CDS.${t}.5Y.MARK`], spreadFeed: base.feeds[`CDS.${t}.5Y.SPREAD`],
+  })), { log: o.log })
+  return { ...base, ...perps }
+}

@@ -1,458 +1,212 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.10;
 
-import "../libraries/LibAsset.sol";
-import "../libraries/LibSubAccount.sol";
-import "../libraries/LibMath.sol";
-import "../libraries/LibReferenceOracle.sol";
 import "./Account.sol";
-import "./Storage.sol";
 
-contract Trade is Storage, Account {
+contract Trade is Account {
     using LibAsset for Asset;
     using LibMath for uint256;
-    using LibSubAccount for bytes32;
 
     /**
-     * @notice Open a position.
+     * @notice Open or add to a position. Long buys protection, short sells it.
      *
      * @param  subAccountId     check LibSubAccount.decodeSubAccountId for detail.
-     * @param  amount           position size. decimals = 18. amount = 0 means collect fee only.
-     * @param  collateralPrice  price of subAccount.collateral. decimals = 18.
-     * @param  assetPrice       price of subAccount.asset. decimals = 18.
+     * @param  amount           position size, in units of 100 USD of protection. decimals = 18.
+     * @param  placedAt         when the order was placed. only a later price is accepted.
      */
     function openPosition(
         bytes32 subAccountId,
         uint96 amount,
-        uint96 collateralPrice,
-        uint96 assetPrice
-    ) external onlyOrderBook returns (uint96) {
-        LibSubAccount.DecodedSubAccountId memory decoded = subAccountId.decodeSubAccountId();
-        require(decoded.account != address(0), "T=0"); // Trader address is zero
-        require(_hasAsset(decoded.collateralId), "LST"); // the asset is not LiSTed
-        require(_hasAsset(decoded.assetId), "LST"); // the asset is not LiSTed
-        // require(amount != 0, "A=0"); // Amount Is Zero
-
-        Asset storage asset = _storage.assets[decoded.assetId];
-        Asset storage collateral = _storage.assets[decoded.collateralId];
-        SubAccount storage subAccount = _storage.accounts[subAccountId];
-        require(asset.isOpenable(), "OPN"); // the asset is not OPeNable
-        require(!asset.isStable(), "STB"); // can not trade a STaBle coin
-        require(asset.isTradable(), "TRD"); // the asset is not TRaDable
-        require(asset.isEnabled(), "ENA"); // the token is temporarily not ENAbled
-        require(collateral.isEnabled(), "ENA"); // the token is temporarily not ENAbled
-        require(decoded.isLong || asset.isShortable(), "SHT"); // can not SHorT this asset
-        assetPrice = LibReferenceOracle.checkPriceWithSpread(
-            _storage,
-            asset,
-            assetPrice,
-            decoded.isLong ? SpreadType.Ask : SpreadType.Bid
-        );
-        collateralPrice = LibReferenceOracle.checkPrice(_storage, collateral, collateralPrice);
-
-        // fee & funding
-        uint96 feeUsd = _getFeeUsd(subAccount, asset, decoded.isLong, amount, assetPrice);
-        _updateEntryFunding(subAccount, asset, decoded.isLong);
+        uint32 placedAt
+    ) external onlyOrderBook returns (uint96 price) {
+        (
+            LibSubAccount.DecodedSubAccountId memory decoded,
+            Asset storage market,
+            SubAccount storage subAccount
+        ) = _load(subAccountId);
+        require(amount != 0, "A=0"); // Amount Is Zero
+        price = _freshPrice(market, placedAt, true);
+        TradeArgs memory args = TradeArgs(subAccountId, decoded.isLong, amount, price, 0, 0, 0, 0, 0, 0);
+        uint256 worstBefore = _worstLoss(market, price);
+        _accruePremium(market);
+        _untrack(market, subAccount, decoded.isLong);
         {
-            uint96 feeCollateral = uint256(feeUsd).wdiv(collateralPrice).safeUint96();
-            require(subAccount.collateral >= feeCollateral, "FEE"); // collateral can not pay Fee
-            subAccount.collateral -= feeCollateral;
-            collateral.collectedFee += feeCollateral;
-            collateral.spotLiquidity += feeCollateral;
-            emit CollectedFee(decoded.collateralId, feeCollateral);
+            uint96 unpaid;
+            (args.premiumUsd, unpaid) = _settlePremium(market, subAccount, decoded.isLong);
+            args.feeUsd = _feeUsd(amount, price, market.positionFeeRate);
+            require(unpaid == 0 && subAccount.collateral >= args.feeUsd, "FEE"); // collateral can not pay Fee
+            subAccount.collateral -= args.feeUsd;
+            _usdc().collectedFee += args.feeUsd;
         }
-
         // position
-        if (amount > 0) {
-            (, uint96 pnlUsd) = _positionPnlUsd(asset, subAccount, decoded.isLong, subAccount.size, assetPrice);
+        {
             uint96 newSize = subAccount.size + amount;
-            if (pnlUsd == 0) {
-                subAccount.entryPrice = assetPrice;
-            } else {
-                subAccount.entryPrice = ((uint256(subAccount.entryPrice) *
-                    uint256(subAccount.size) +
-                    uint256(assetPrice) *
-                    uint256(amount)) / newSize).safeUint96();
-            }
+            subAccount.entryPrice = ((uint256(subAccount.entryPrice) *
+                uint256(subAccount.size) +
+                uint256(price) *
+                uint256(amount)) / newSize).safeUint96();
             subAccount.size = newSize;
             subAccount.lastIncreasedTime = _blockTimestamp();
         }
-        {
-            OpenPositionArgs memory args = OpenPositionArgs({
-                subAccountId: subAccountId,
-                collateralId: decoded.collateralId,
-                isLong: decoded.isLong,
-                amount: amount,
-                assetPrice: assetPrice,
-                collateralPrice: collateralPrice,
-                newEntryPrice: subAccount.entryPrice,
-                feeUsd: feeUsd,
-                remainPosition: subAccount.size,
-                remainCollateral: subAccount.collateral
-            });
-            emit OpenPosition(decoded.account, decoded.assetId, args);
-        }
-        // total
-        _increaseTotalSize(asset, decoded.isLong, amount, assetPrice);
+        _track(market, subAccount, decoded.isLong);
         // post check
-        require(_isAccountImSafe(subAccount, decoded.assetId, decoded.isLong, collateralPrice, assetPrice), "!IM");
+        require(
+            decoded.isLong
+                ? market.totalLongPosition <= market.maxLongPositionSize
+                : market.totalShortPosition <= market.maxShortPositionSize,
+            "MAX"
+        ); // MAXimum position size of the market
+        require(_isSafe(subAccount, decoded.isLong, price, _initialMarginRate(market, decoded.isLong), 0), "!IM");
+        {
+            uint256 worst = _worstLoss(market, price);
+            require(worst <= worstBefore || worst <= _worstLossLimit(), "CAP"); // a default would cost the pool too much
+        }
+        args.entryPrice = subAccount.entryPrice;
+        args.remainPosition = subAccount.size;
+        args.remainCollateral = subAccount.collateral;
+        emit OpenPosition(decoded.account, decoded.assetId, args);
         _updateSequence();
-        _updateBrokerTransactions();
-        return assetPrice;
-    }
-
-    struct ClosePositionContext {
-        LibSubAccount.DecodedSubAccountId id;
-        uint96 totalFeeUsd;
-        uint96 paidFeeUsd;
     }
 
     /**
-     * @notice Close a position.
-     *
-     * @param  subAccountId     check LibSubAccount.decodeSubAccountId for detail.
-     * @param  amount           position size. decimals = 18.
-     * @param  profitAssetId    for long position (unless asset.useStable is true), ignore this argument;
-     *                          for short position, the profit asset should be one of the stable coin.
-     * @param  collateralPrice  price of subAccount.collateral. decimals = 18.
-     * @param  assetPrice       price of subAccount.asset. decimals = 18.
-     * @param  profitAssetPrice price of profitAssetId. ignore this argument if profitAssetId is ignored. decimals = 18.
+     * @notice Close some or all of a position. Profit is sent to the trader.
      */
     function closePosition(
         bytes32 subAccountId,
         uint96 amount,
-        uint8 profitAssetId, // only used when !isLong
-        uint96 collateralPrice,
-        uint96 assetPrice,
-        uint96 profitAssetPrice // only used when !isLong
-    ) external onlyOrderBook returns (uint96) {
-        ClosePositionContext memory ctx;
-        ctx.id = subAccountId.decodeSubAccountId();
-        require(ctx.id.account != address(0), "T=0"); // Trader address is zero
-        require(_hasAsset(ctx.id.collateralId), "LST"); // the asset is not LiSTed
-        require(_hasAsset(ctx.id.assetId), "LST"); // the asset is not LiSTed
+        uint32 placedAt
+    ) external onlyOrderBook returns (uint96 price) {
+        (
+            LibSubAccount.DecodedSubAccountId memory decoded,
+            Asset storage market,
+            SubAccount storage subAccount
+        ) = _load(subAccountId);
         require(amount != 0, "A=0"); // Amount Is Zero
-
-        Asset storage asset = _storage.assets[ctx.id.assetId];
-        Asset storage collateral = _storage.assets[ctx.id.collateralId];
-        SubAccount storage subAccount = _storage.accounts[subAccountId];
-        require(!asset.isStable(), "STB"); // can not trade a STaBle coin
-        require(asset.isTradable(), "TRD"); // the asset is not TRaDable
-        require(asset.isEnabled(), "ENA"); // the token is temporarily not ENAbled
-        require(collateral.isEnabled(), "ENA"); // the token is temporarily not ENAbled
-        require(ctx.id.isLong || asset.isShortable(), "SHT"); // can not SHorT this asset
         require(amount <= subAccount.size, "A>S"); // close Amount is Larger than position Size
-        assetPrice = LibReferenceOracle.checkPriceWithSpread(
-            _storage,
-            asset,
-            assetPrice,
-            ctx.id.isLong ? SpreadType.Bid : SpreadType.Ask
+        price = _freshPrice(market, placedAt, false);
+        TradeArgs memory args = TradeArgs(subAccountId, decoded.isLong, amount, price, 0, 0, 0, 0, 0, 0);
+        emit ClosePosition(
+            decoded.account,
+            decoded.assetId,
+            _reduce(market, subAccount, decoded.account, args, market.positionFeeRate, true)
         );
-        collateralPrice = LibReferenceOracle.checkPrice(_storage, collateral, collateralPrice);
-        if (ctx.id.isLong && !asset.useStableTokenForProfit()) {
-            profitAssetId = ctx.id.assetId;
-            profitAssetPrice = assetPrice;
-        } else {
-            require(_isStable(profitAssetId), "STB"); // profit asset should be a STaBle coin
-            profitAssetPrice = LibReferenceOracle.checkPrice(
-                _storage,
-                _storage.assets[profitAssetId],
-                profitAssetPrice
-            );
-        }
-        require(_storage.assets[profitAssetId].isEnabled(), "ENA"); // the token is temporarily not ENAbled
+        require(
+            _isSafe(subAccount, decoded.isLong, price, _maintenanceMarginRate(market, decoded.isLong), 0),
+            "!MM"
+        );
+        _updateSequence();
+    }
 
-        // total
-        _decreaseTotalSize(asset, ctx.id.isLong, amount, subAccount.entryPrice);
-        // fee & funding
-        ctx.totalFeeUsd = _getFeeUsd(subAccount, asset, ctx.id.isLong, amount, assetPrice);
-        _updateEntryFunding(subAccount, asset, ctx.id.isLong);
-        // realize pnl
-        (bool hasProfit, uint96 pnlUsd) = _positionPnlUsd(asset, subAccount, ctx.id.isLong, amount, assetPrice);
+    function liquidate(bytes32 subAccountId) external onlyOrderBook returns (uint96 price) {
+        (
+            LibSubAccount.DecodedSubAccountId memory decoded,
+            Asset storage market,
+            SubAccount storage subAccount
+        ) = _load(subAccountId);
+        require(subAccount.size > 0, "S=0"); // position Size Is Zero
+        price = _freshPrice(market, 0, false);
+        require(_isLiquidatable(market, subAccount, decoded.isLong, price), "MMS"); // Maintenance Margin Safe
+        TradeArgs memory args = TradeArgs(subAccountId, decoded.isLong, subAccount.size, price, 0, 0, 0, 0, 0, 0);
+        emit Liquidate(
+            decoded.account,
+            decoded.assetId,
+            _reduce(market, subAccount, decoded.account, args, market.liquidationFeeRate, false)
+        );
+        _updateSequence();
+    }
+
+    /**
+     * @notice After a credit event: pay a position out at the settlement price and return its collateral. No fee.
+     *         Anyone may call this for anyone; the money goes to the position's owner.
+     */
+    function settlePosition(bytes32 subAccountId) external {
+        (
+            LibSubAccount.DecodedSubAccountId memory decoded,
+            Asset storage market,
+            SubAccount storage subAccount
+        ) = _load(subAccountId);
+        require(market.state == MarketState.Settled, "!ST"); // Not SeTtled
+        require(subAccount.size > 0, "S=0"); // position Size Is Zero
+        TradeArgs memory args = TradeArgs(subAccountId, decoded.isLong, subAccount.size, market.settlementPrice, 0, 0, 0, 0, 0, 0);
+        emit SettlePosition(
+            decoded.account,
+            decoded.assetId,
+            _reduce(market, subAccount, decoded.account, args, 0, false)
+        );
+        _withdrawAll(subAccountId, decoded.account, subAccount);
+        _updateSequence();
+    }
+
+    function _isLiquidatable(
+        Asset storage market,
+        SubAccount storage subAccount,
+        bool isLong,
+        uint96 price
+    ) internal view returns (bool) {
+        uint96 due = uint256(_currentPremiumIndex(market) - subAccount.entryPremium).wmul(subAccount.size).safeUint96();
+        uint32 rate = _maintenanceMarginRate(market, isLong);
+        if (isLong) return !_isSafe(subAccount, isLong, price, rate, due);
+        // a short is owed premium, which counts towards its margin
+        uint256 threshold = (uint256(subAccount.size) * uint256(price) * uint256(rate)) / 1e18 / 1e5;
+        (bool hasProfit, uint96 pnlUsd) = _positionPnlUsd(subAccount, isLong, subAccount.size, price);
+        uint256 funds = uint256(subAccount.collateral) + due + (hasProfit ? pnlUsd : 0);
+        return funds < threshold + (hasProfit ? 0 : pnlUsd);
+    }
+
+    /// @dev Shared by close, liquidate and settle: settle premium, realize profit or loss on `amount`, take the fee.
+    /// @param strict refuse if the collateral can't cover the loss. otherwise the pool absorbs the rest
+    function _reduce(
+        Asset storage market,
+        SubAccount storage subAccount,
+        address trader,
+        TradeArgs memory args,
+        uint32 feeRate,
+        bool strict
+    ) private returns (TradeArgs memory) {
+        Asset storage usdc = _usdc();
+        _accruePremium(market);
+        _untrack(market, subAccount, args.isLong);
+        uint96 unpaid;
+        (args.premiumUsd, unpaid) = _settlePremium(market, subAccount, args.isLong);
+        args.entryPrice = subAccount.entryPrice;
+        uint96 fee = _feeUsd(args.amount, args.assetPrice, feeRate);
+        uint96 payout;
+        (bool hasProfit, uint96 pnlUsd) = _positionPnlUsd(subAccount, args.isLong, args.amount, args.assetPrice);
         if (hasProfit) {
-            ctx.paidFeeUsd = _realizeProfit(
-                ctx.id.account,
-                pnlUsd,
-                ctx.totalFeeUsd,
-                _storage.assets[profitAssetId],
-                profitAssetPrice
-            );
+            args.pnlUsd = int256(uint256(pnlUsd));
+            // premium the collateral couldn't pay comes out of the profit, then the fee
+            unpaid = LibMath.min(unpaid, pnlUsd);
+            args.premiumUsd -= int256(uint256(unpaid));
+            payout = pnlUsd - unpaid;
+            args.feeUsd = LibMath.min(fee, payout);
+            require(usdc.spotLiquidity >= payout, "LIQ"); // insufficient LIQuidity
+            usdc.spotLiquidity -= payout;
+            payout -= args.feeUsd;
         } else {
-            _realizeLoss(subAccount, collateral, collateralPrice, pnlUsd, true);
+            if (subAccount.collateral < pnlUsd) {
+                require(!strict, "M=0"); // Margin balance Is Zero. the account is bankrupt
+                pnlUsd = subAccount.collateral;
+            }
+            args.pnlUsd = -int256(uint256(pnlUsd));
+            subAccount.collateral -= pnlUsd;
+            usdc.spotLiquidity += pnlUsd;
         }
-        subAccount.size -= amount;
+        // ignore fees if can not afford
+        fee = LibMath.min(fee - args.feeUsd, subAccount.collateral);
+        subAccount.collateral -= fee;
+        args.feeUsd += fee;
+        usdc.collectedFee += args.feeUsd;
+
+        subAccount.size -= args.amount;
         if (subAccount.size == 0) {
             subAccount.entryPrice = 0;
-            subAccount.entryFunding = 0;
+            subAccount.entryPremium = 0;
             subAccount.lastIncreasedTime = 0;
         }
-        // ignore fees if can not afford
-        if (ctx.totalFeeUsd > ctx.paidFeeUsd) {
-            uint96 feeCollateral = uint256(ctx.totalFeeUsd - ctx.paidFeeUsd).wdiv(collateralPrice).safeUint96();
-            feeCollateral = LibMath.min(feeCollateral, subAccount.collateral);
-            subAccount.collateral -= feeCollateral;
-            collateral.collectedFee += feeCollateral;
-            collateral.spotLiquidity += feeCollateral;
-            emit CollectedFee(ctx.id.collateralId, feeCollateral);
-            ctx.paidFeeUsd += uint256(feeCollateral).wmul(collateralPrice).safeUint96();
-        }
-        {
-            ClosePositionArgs memory args = ClosePositionArgs({
-                subAccountId: subAccountId,
-                collateralId: ctx.id.collateralId,
-                profitAssetId: profitAssetId,
-                isLong: ctx.id.isLong,
-                amount: amount,
-                assetPrice: assetPrice,
-                collateralPrice: collateralPrice,
-                profitAssetPrice: profitAssetPrice,
-                feeUsd: ctx.paidFeeUsd,
-                hasProfit: hasProfit,
-                pnlUsd: pnlUsd,
-                remainPosition: subAccount.size,
-                remainCollateral: subAccount.collateral
-            });
-            emit ClosePosition(ctx.id.account, ctx.id.assetId, args);
-        }
-        // post check
-        require(_isAccountMmSafe(subAccount, ctx.id.assetId, ctx.id.isLong, collateralPrice, assetPrice), "!MM");
-        _updateSequence();
-        _updateBrokerTransactions();
-        return assetPrice;
-    }
-
-    struct LiquidateContext {
-        LibSubAccount.DecodedSubAccountId id;
-        uint96 totalFeeUsd;
-        uint96 paidFeeUsd;
-        uint96 oldPositionSize;
-    }
-
-    function liquidate(
-        bytes32 subAccountId,
-        uint8 profitAssetId, // only used when !isLong
-        uint96 collateralPrice,
-        uint96 assetPrice,
-        uint96 profitAssetPrice // only used when !isLong
-    ) external onlyOrderBook returns (uint96) {
-        LiquidateContext memory ctx;
-        ctx.id = subAccountId.decodeSubAccountId();
-        require(ctx.id.account != address(0), "T=0"); // Trader address is zero
-        require(_hasAsset(ctx.id.collateralId), "LST"); // the asset is not LiSTed
-        require(_hasAsset(ctx.id.assetId), "LST"); // the asset is not LiSTed
-
-        Asset storage asset = _storage.assets[ctx.id.assetId];
-        Asset storage collateral = _storage.assets[ctx.id.collateralId];
-        SubAccount storage subAccount = _storage.accounts[subAccountId];
-        require(!asset.isStable(), "STB"); // can not trade a STaBle coin
-        require(asset.isTradable(), "TRD"); // the asset is not TRaDable
-        require(asset.isEnabled(), "ENA"); // the token is temporarily not ENAbled
-        require(collateral.isEnabled(), "ENA"); // the token is temporarily not ENAbled
-        require(ctx.id.isLong || asset.isShortable(), "SHT"); // can not SHorT this asset
-        require(subAccount.size > 0, "S=0"); // position Size Is Zero
-        assetPrice = LibReferenceOracle.checkPriceWithSpread(
-            _storage,
-            asset,
-            assetPrice,
-            ctx.id.isLong ? SpreadType.Bid : SpreadType.Ask
-        );
-        collateralPrice = LibReferenceOracle.checkPrice(_storage, collateral, collateralPrice);
-        if (ctx.id.isLong && !asset.useStableTokenForProfit()) {
-            profitAssetId = ctx.id.assetId;
-            profitAssetPrice = assetPrice;
-        } else {
-            require(_isStable(profitAssetId), "STB"); // profit asset should be a STaBle coin
-            profitAssetPrice = LibReferenceOracle.checkPrice(
-                _storage,
-                _storage.assets[profitAssetId],
-                profitAssetPrice
-            );
-        }
-        require(_storage.assets[profitAssetId].isEnabled(), "ENA"); // the token is temporarily not ENAbled
-
-        // total
-        _decreaseTotalSize(asset, ctx.id.isLong, subAccount.size, subAccount.entryPrice);
-        // fee & funding
-        bool hasProfit;
-        uint96 pnlUsd;
-        {
-            uint96 fundingFee = _getFundingFeeUsd(subAccount, asset, ctx.id.isLong, assetPrice);
-            {
-                uint96 liquidationFee = _getLiquidationFeeUsd(asset, subAccount.size, assetPrice);
-                ctx.totalFeeUsd = fundingFee + liquidationFee;
-            }
-            // should mm unsafe
-            (hasProfit, pnlUsd) = _positionPnlUsd(asset, subAccount, ctx.id.isLong, subAccount.size, assetPrice);
-            require(
-                !_isAccountSafe(
-                    subAccount,
-                    collateralPrice,
-                    assetPrice,
-                    asset.maintenanceMarginRate,
-                    hasProfit,
-                    pnlUsd,
-                    fundingFee
-                ),
-                "MMS"
-            ); // Maintenance Margin Safe
-        }
-        // realize pnl
-        ctx.oldPositionSize = subAccount.size;
-        if (hasProfit) {
-            // this case is impossible unless MMRate changes
-            ctx.paidFeeUsd = _realizeProfit(
-                ctx.id.account,
-                pnlUsd,
-                ctx.totalFeeUsd,
-                _storage.assets[profitAssetId],
-                profitAssetPrice
-            );
-        } else {
-            pnlUsd = _realizeLoss(subAccount, collateral, collateralPrice, pnlUsd, false);
-        }
-        subAccount.size = 0;
-        subAccount.entryPrice = 0;
-        subAccount.entryFunding = 0;
-        subAccount.lastIncreasedTime = 0;
-        // ignore fees if can not afford
-        if (ctx.totalFeeUsd > ctx.paidFeeUsd) {
-            uint96 feeCollateral = uint256(ctx.totalFeeUsd - ctx.paidFeeUsd).wdiv(collateralPrice).safeUint96();
-            feeCollateral = LibMath.min(feeCollateral, subAccount.collateral);
-            subAccount.collateral -= feeCollateral;
-            collateral.collectedFee += feeCollateral;
-            collateral.spotLiquidity += feeCollateral;
-            emit CollectedFee(ctx.id.collateralId, feeCollateral);
-            ctx.paidFeeUsd += uint256(feeCollateral).wmul(collateralPrice).safeUint96();
-        }
-        {
-            LiquidateArgs memory args = LiquidateArgs({
-                subAccountId: subAccountId,
-                collateralId: ctx.id.collateralId,
-                profitAssetId: profitAssetId,
-                isLong: ctx.id.isLong,
-                amount: ctx.oldPositionSize,
-                assetPrice: assetPrice,
-                collateralPrice: collateralPrice,
-                profitAssetPrice: profitAssetPrice,
-                feeUsd: ctx.paidFeeUsd,
-                hasProfit: hasProfit,
-                pnlUsd: pnlUsd,
-                remainCollateral: subAccount.collateral
-            });
-            emit Liquidate(ctx.id.account, ctx.id.assetId, args);
-        }
-        _updateSequence();
-        _updateBrokerTransactions();
-        return assetPrice;
-    }
-
-    function _increaseTotalSize(Asset storage asset, bool isLong, uint96 amount, uint96 price) internal {
-        if (isLong) {
-            uint96 newPosition = asset.totalLongPosition + amount;
-            asset.averageLongPrice = ((uint256(asset.averageLongPrice) *
-                uint256(asset.totalLongPosition) +
-                uint256(price) *
-                uint256(amount)) / uint256(newPosition)).safeUint96();
-            asset.totalLongPosition = newPosition;
-        } else {
-            uint96 newPosition = asset.totalShortPosition + amount;
-            asset.averageShortPrice = ((uint256(asset.averageShortPrice) *
-                uint256(asset.totalShortPosition) +
-                uint256(price) *
-                uint256(amount)) / uint256(newPosition)).safeUint96();
-            asset.totalShortPosition = newPosition;
-        }
-    }
-
-    function _decreaseTotalSize(Asset storage asset, bool isLong, uint96 amount, uint96 oldEntryPrice) internal {
-        if (isLong) {
-            uint96 newPosition = asset.totalLongPosition - amount;
-            if (newPosition == 0) {
-                asset.averageLongPrice = 0;
-            } else {
-                asset.averageLongPrice = ((uint256(asset.averageLongPrice) *
-                    uint256(asset.totalLongPosition) -
-                    uint256(oldEntryPrice) *
-                    uint256(amount)) / uint256(newPosition)).safeUint96();
-            }
-            asset.totalLongPosition = newPosition;
-        } else {
-            uint96 newPosition = asset.totalShortPosition - amount;
-            if (newPosition == 0) {
-                asset.averageShortPrice = 0;
-            } else {
-                asset.averageShortPrice = ((uint256(asset.averageShortPrice) *
-                    uint256(asset.totalShortPosition) -
-                    uint256(oldEntryPrice) *
-                    uint256(amount)) / uint256(newPosition)).safeUint96();
-            }
-            asset.totalShortPosition = newPosition;
-        }
-    }
-
-    function _realizeProfit(
-        address trader,
-        uint96 pnlUsd,
-        uint96 feeUsd,
-        Asset storage profitAsset,
-        uint96 profitAssetPrice
-    ) internal returns (uint96 paidFeeUsd) {
-        paidFeeUsd = LibMath.min(feeUsd, pnlUsd);
-        // pnl
-        pnlUsd -= paidFeeUsd;
-        if (pnlUsd > 0) {
-            uint96 profitCollateral = uint256(pnlUsd).wdiv(profitAssetPrice).safeUint96();
-            // transfer profit token
-            uint96 spot = LibMath.min(profitCollateral, profitAsset.spotLiquidity);
-            if (spot > 0) {
-                profitAsset.spotLiquidity -= spot; // already deduct fee
-                uint256 rawAmount = profitAsset.toRaw(spot);
-                profitAsset.transferOut(trader, rawAmount, _storage.weth, _storage.nativeUnwrapper);
-            }
-            // debt
-            {
-                uint96 muxTokenAmount = profitCollateral - spot;
-                if (muxTokenAmount > 0) {
-                    profitAsset.issueMuxToken(trader, uint256(muxTokenAmount));
-                    emit IssueMuxToken(
-                        profitAsset.isStable() ? 0 : profitAsset.id,
-                        profitAsset.isStable(),
-                        muxTokenAmount
-                    );
-                }
-            }
-        }
-        // fee
-        if (paidFeeUsd > 0) {
-            uint96 paidFeeCollateral = uint256(paidFeeUsd).wdiv(profitAssetPrice).safeUint96();
-            profitAsset.collectedFee += paidFeeCollateral; // spotLiquidity was modified above
-            emit CollectedFee(profitAsset.id, paidFeeCollateral);
-        }
-    }
-
-    function _realizeLoss(
-        SubAccount storage subAccount,
-        Asset storage collateral,
-        uint96 collateralPrice,
-        uint96 pnlUsd,
-        bool isThrowBankrupt
-    ) internal returns (uint96 truncatedPnlUsd) {
-        if (pnlUsd == 0) {
-            return 0;
-        }
-        truncatedPnlUsd = pnlUsd;
-        uint96 pnlCollateral = uint256(pnlUsd).wdiv(collateralPrice).safeUint96();
-        if (isThrowBankrupt) {
-            // trade
-            require(subAccount.collateral >= pnlCollateral, "M=0"); // Margin balance Is Zero. the account is bankrupt
-        } else {
-            // liquidate
-            if (subAccount.collateral < pnlCollateral) {
-                pnlCollateral = subAccount.collateral;
-                truncatedPnlUsd = uint256(pnlCollateral).wmul(collateralPrice).safeUint96();
-            }
-        }
-        subAccount.collateral -= pnlCollateral;
-        collateral.spotLiquidity += pnlCollateral;
+        _track(market, subAccount, args.isLong);
+        args.remainPosition = subAccount.size;
+        args.remainCollateral = subAccount.collateral;
+        usdc.transferOut(trader, usdc.toRaw(payout));
+        return args;
     }
 }

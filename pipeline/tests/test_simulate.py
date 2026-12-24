@@ -108,3 +108,10 @@ def test_bad_scenarios_are_rejected():
     for s in ("NOPE:10@1", "AAPL:10@0"):
         with pytest.raises(Exception):
             simulate.parse_widen(s)
+
+
+def test_marks_used_by_the_contract_tests_are_ours():
+    from pathlib import Path
+    f = json.loads((Path(__file__).parents[2] / "test" / "pillar" / "marks.json").read_text())
+    for s, m in f.items():
+        assert issuers.protection_mark(float(s), 0.04)[0] == pytest.approx(m, abs=1e-7)

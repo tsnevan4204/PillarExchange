@@ -6,24 +6,15 @@ import "./Storage.sol";
 contract Admin is Storage {
     event AddBroker(address indexed newBroker);
     event RemoveBroker(address indexed broker);
-    event AddRebalancer(address indexed newRebalancer);
-    event RemoveRebalancer(address indexed rebalancer);
     event SetLiquidityLockPeriod(uint32 oldLockPeriod, uint32 newLockPeriod);
     event SetOrderTimeout(uint32 marketOrderTimeout, uint32 maxLimitOrderTimeout, uint32 cancelCoolDown);
     event PausePositionOrder(bool isPaused);
     event PauseLiquidityOrder(bool isPaused);
     event SetMaintainer(address indexed newMaintainer);
-    event SetReferralManager(address newReferralManager);
-    event SetAggregator(address indexed aggregatorAddress, bool isEnable);
     event SetLotSize(uint8 assetId, uint96 lotSize);
 
     modifier onlyBroker() {
         require(_storage.brokers[_msgSender()], "BKR"); // only BroKeR
-        _;
-    }
-
-    modifier onlyRebalancer() {
-        require(_storage.rebalancers[_msgSender()], "BAL"); // only reBALancer
         _;
     }
 
@@ -49,20 +40,6 @@ contract Admin is Storage {
 
     function renounceBroker() external {
         _removeBroker(msg.sender);
-    }
-
-    function addRebalancer(address newRebalancer) external onlyOwner {
-        require(!_storage.rebalancers[newRebalancer], "CHG"); // not CHanGed
-        _storage.rebalancers[newRebalancer] = true;
-        emit AddRebalancer(newRebalancer);
-    }
-
-    function removeRebalancer(address rebalancer) external onlyOwner {
-        _removeRebalancer(rebalancer);
-    }
-
-    function renounceRebalancer() external {
-        _removeRebalancer(msg.sender);
     }
 
     function setLiquidityLockPeriod(uint32 newLiquidityLockPeriod) external onlyOwner {
@@ -110,35 +87,9 @@ contract Admin is Storage {
         emit SetMaintainer(newMaintainer);
     }
 
-    function setReferralManager(address newReferralManager) external onlyOwner {
-        require(newReferralManager != address(0), "ZAD");
-        _storage.referralManager = newReferralManager;
-        emit SetReferralManager(newReferralManager);
-    }
-
-    function setAggregator(address aggregatorAddress, bool isEnable) external onlyOwner {
-        require(aggregatorAddress != address(0), "ZAD");
-        _storage.aggregators[aggregatorAddress] = isEnable;
-        emit SetAggregator(aggregatorAddress, isEnable);
-    }
-
-    function setCallbackGasLimit(uint256 gasLimit) external onlyOwner {
-        _storage.callbackGasLimit = gasLimit;
-    }
-
-    function setCallbackWhitelist(address caller, bool enable) external onlyOwner {
-        _storage.callbackWhitelist[caller] = enable;
-    }
-
     function _removeBroker(address broker) internal {
         require(_storage.brokers[broker], "CHG"); // not CHanGed
         _storage.brokers[broker] = false;
         emit RemoveBroker(broker);
-    }
-
-    function _removeRebalancer(address rebalancer) internal {
-        require(_storage.rebalancers[rebalancer], "CHG"); // not CHanGed
-        _storage.rebalancers[rebalancer] = false;
-        emit RemoveRebalancer(rebalancer);
     }
 }

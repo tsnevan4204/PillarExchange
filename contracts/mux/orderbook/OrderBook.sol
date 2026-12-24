@@ -1,24 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 pragma solidity 0.8.10;
 
-import "@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol";
 import "@openzeppelin/contracts-upgradeable/token/ERC20/utils/SafeERC20Upgradeable.sol";
+import "@openzeppelin/contracts-upgradeable/security/ReentrancyGuardUpgradeable.sol";
+
 import "../libraries/LibSubAccount.sol";
-import "../libraries/LibMath.sol";
 import "../libraries/LibOrderBook.sol";
-import "../interfaces/IReferralManager.sol";
-import "../interfaces/ILiquidityCallback.sol";
 import "./Types.sol";
 import "./Admin.sol";
 
+/// @notice Users place orders here; brokers (keepers) fill them. Fork of MUX's OrderBook. The keeper supplies no prices:
+///         the pool reads the feeds itself and accepts only a price observed after the order was placed.
 contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
     using LibSubAccount for bytes32;
     using SafeERC20Upgradeable for IERC20Upgradeable;
     using LibOrder for LibOrder.OrderList;
     using LibOrder for bytes32[3];
     using LibOrder for PositionOrder;
-    using LibOrder for LiquidityOrder;
-    using LibOrder for WithdrawalOrder;
     using EnumerableSetUpgradeable for EnumerableSetUpgradeable.UintSet;
 
     // do not forget to update LibOrderBook if this line updates
@@ -28,62 +26,28 @@ contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
         uint96 collateral, // erc20.decimals
         uint96 size, // 1e18
         uint96 price, // 1e18
-        uint8 profitTokenId,
         uint8 flags,
         uint32 deadline // 1e0. 0 if market order. > 0 if limit order
     );
     // do not forget to update LibOrderBook if this line updates
-    event NewLiquidityOrder(
-        address indexed account,
-        uint64 indexed orderId,
-        uint8 assetId,
-        uint96 rawAmount, // erc20.decimals
-        bool isAdding
-    );
-    event NewWithdrawalOrder(
-        bytes32 indexed subAccountId,
-        uint64 indexed orderId,
-        uint96 rawAmount, // erc20.decimals
-        uint8 profitTokenId,
-        bool isProfit
-    );
-    event NewRebalanceOrder(
-        address indexed rebalancer,
-        uint64 indexed orderId,
-        uint8 tokenId0,
-        uint8 tokenId1,
-        uint96 rawAmount0,
-        uint96 maxRawAmount1,
-        bytes32 userData
-    );
+    event NewPositionOrderExtra(bytes32 indexed subAccountId, uint64 indexed orderId, PositionOrderExtra extra);
+    // do not forget to update LibOrderBook if this line updates
+    event NewLiquidityOrder(address indexed account, uint64 indexed orderId, uint96 rawAmount, bool isAdding);
+    event NewWithdrawalOrder(bytes32 indexed subAccountId, uint64 indexed orderId, uint96 rawAmount);
     event FillOrder(uint64 orderId, OrderType orderType, bytes32[3] orderData);
     // do not forget to update LibOrderBook if this line updates
     event CancelOrder(uint64 orderId, OrderType orderType, bytes32[3] orderData);
-    // do not forget to update LibOrderBook if this line updates
-    event NewPositionOrderExtra(
-        bytes32 indexed subAccountId,
-        uint64 indexed orderId,
-        uint96 collateral, // erc20.decimals
-        uint96 size, // 1e18
-        uint96 price, // 1e18
-        uint8 profitTokenId,
-        uint8 flags,
-        uint32 deadline, // 1e0. 0 if market order. > 0 if limit order
-        PositionOrderExtra extra
-    );
-    event ReportLiquidityOrderPrice(
-        uint64 indexed orderId,
-        uint96[] prices // 1e18
-    );
-    event ReportBrokerGasRebatePrice(uint96 nativeTokenPrice); // 1e18
 
-    function initialize(address pool, address mlp, address weth, address nativeUnwrapper) external initializer {
+    modifier onlyAccountOwner(bytes32 subAccountId) {
+        require(subAccountId.getSubAccountOwner() == _msgSender(), "SND"); // SeNDer is not authorized
+        _;
+    }
+
+    function initialize(address pool, address lpToken) external initializer {
         __SafeOwnable_init();
-
+        __ReentrancyGuard_init();
         _storage.pool = ILiquidityPool(pool);
-        _storage.mlp = IERC20Upgradeable(mlp);
-        _storage.weth = IWETH(weth);
-        _storage.nativeUnwrapper = INativeUnwrapper(nativeUnwrapper);
+        _storage.lpToken = IERC20Upgradeable(lpToken);
         _storage.maintainer = owner();
     }
 
@@ -115,196 +79,76 @@ contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
     }
 
     /**
-     * @notice Open/close position. called by Trader.
+     * @notice Open/close a position. called by Trader.
      *
      *         Market order will expire after marketOrderTimeout seconds.
      *         Limit/Trigger order will expire after deadline.
      * @param  subAccountId       sub account id. see LibSubAccount.decodeSubAccountId.
      * @param  collateralAmount   deposit collateral before open; or withdraw collateral after close. decimals = erc20.decimals.
-     * @param  size               position size. decimals = 18.
+     * @param  size               position size, in units of 100 USD of protection. decimals = 18.
      * @param  price              limit price. decimals = 18.
-     * @param  profitTokenId      specify the profitable asset.id when closing a position and making a profit.
-     *                            take no effect when opening a position or loss.
      * @param  flags              a bitset of LibOrder.POSITION_*.
-     *                            POSITION_OPEN                     this flag means openPosition; otherwise closePosition
-     *                            POSITION_MARKET_ORDER             this flag means ignore limitPrice
-     *                            POSITION_WITHDRAW_ALL_IF_EMPTY    this flag means auto withdraw all collateral if position.size == 0
-     *                            POSITION_TRIGGER_ORDER            this flag means this is a trigger order (ex: stop-loss order). otherwise this is a limit order (ex: take-profit order)
-     *                            POSITION_TPSL_STRATEGY            for open-position-order, this flag auto place take-profit and stop-loss orders when open-position-order fills.
-     *                                                              for close-position-order, this flag means ignore limitPrice and profitTokenId, and use extra.tpPrice, extra.slPrice, extra.tpslProfitTokenId instead.
-     * @param  deadline           a unix timestamp after which the limit/trigger order MUST NOT be filled. fill 0 for market order.
-     * @param  referralCode       set referral code of the trading account.
-     * @param  extra              more strategy like tp/sl.
+     * @param  deadline           a unix timestamp after which the limit/trigger order MUST NOT be filled. 0 for market order.
+     * @param  extra              take-profit and stop-loss prices, with POSITION_TPSL_STRATEGY.
      */
-    function placePositionOrder3(
+    function placePositionOrder(
         bytes32 subAccountId,
-        uint96 collateralAmount, // erc20.decimals
-        uint96 size, // 1e18
-        uint96 price, // 1e18
-        uint8 profitTokenId,
+        uint96 collateralAmount,
+        uint96 size,
+        uint96 price,
         uint8 flags,
-        uint32 deadline, // 1e0
-        bytes32 referralCode,
+        uint32 deadline,
         PositionOrderExtra memory extra
-    ) public payable nonReentrant {
-        address msgSender = _msgSender();
-        address accountOwner = subAccountId.getSubAccountOwner();
-        if (_storage.aggregators[msgSender]) {
-            // we trust aggregator
-        } else {
-            // otherwise only account owner can place order
-            require(accountOwner == msgSender, "SND"); // SeNDer is not authorized
-        }
-        if (referralCode != bytes32(0) && _storage.referralManager != address(0)) {
-            IReferralManager(_storage.referralManager).setReferrerCodeFor(accountOwner, referralCode);
-        }
-        LibOrderBook.placePositionOrder(
-            _storage,
-            _blockTimestamp(),
-            subAccountId,
-            collateralAmount,
-            size,
-            price,
-            profitTokenId,
-            flags,
-            deadline,
-            extra
-        );
+    ) external nonReentrant whenPositionOrderEnabled onlyAccountOwner(subAccountId) {
+        PositionOrder memory order;
+        order.subAccountId = subAccountId;
+        order.collateral = collateralAmount;
+        order.size = size;
+        order.price = price;
+        order.flags = flags;
+        LibOrderBook.placePositionOrder(_storage, _blockTimestamp(), order, deadline, extra);
     }
 
     /**
      * @notice Add/remove liquidity. called by Liquidity Provider.
      *
-     *         Can be filled after liquidityLockPeriod seconds.
-     * @param  assetId   asset.id that added/removed to.
-     * @param  rawAmount asset token amount. decimals = erc20.decimals. note: when adding liquidity, rawAmount is
-     *                   the amount of asset token; when removing liquidity, rawAmount is the amount of mlp token.
-     * @param  isAdding  true for add liquidity, false for remove liquidity.
+     * @param  rawAmount   if adding, USDC amount; if removing, LP token amount.
+     * @param  isAdding    true if adding liquidity.
      */
-    function placeLiquidityOrder(
-        uint8 assetId,
-        uint96 rawAmount, // erc20.decimals
-        bool isAdding
-    ) external payable nonReentrant {
-        address account = _msgSender();
-        LibOrderBook.placeLiquidityOrder(_storage, _blockTimestamp(), account, assetId, rawAmount, isAdding);
+    function placeLiquidityOrder(uint96 rawAmount, bool isAdding) external nonReentrant whenLiquidityOrderEnabled {
+        LibOrderBook.placeLiquidityOrder(_storage, _blockTimestamp(), _msgSender(), rawAmount, isAdding);
     }
 
     /**
-     * @notice Withdraw collateral/profit. called by Trader.
+     * @notice Withdraw collateral behind an open position. called by Trader.
      *
-     *         This order will expire after marketOrderTimeout seconds.
-     * @param  subAccountId       sub account id. see LibSubAccount.decodeSubAccountId.
-     * @param  rawAmount          collateral or profit asset amount. decimals = erc20.decimals.
-     * @param  profitTokenId      specify the profitable asset.id.
-     * @param  isProfit           reserved.
+     *         With no position, use withdrawAllCollateral, which needs no price.
      */
     function placeWithdrawalOrder(
         bytes32 subAccountId,
-        uint96 rawAmount, // erc20.decimals
-        uint8 profitTokenId,
-        bool isProfit
-    ) external nonReentrant {
-        address accountOwner = subAccountId.getSubAccountOwner();
-        address msgSender = _msgSender();
-        if (_storage.aggregators[msgSender]) {
-            // we trust aggregator
-        } else {
-            // otherwise only account owner can place order
-            require(accountOwner == msgSender, "SND"); // SeNDer is not authorized
-        }
+        uint96 rawAmount
+    ) external nonReentrant onlyAccountOwner(subAccountId) {
         require(rawAmount != 0, "A=0"); // Amount Is Zero
-        require(!isProfit, "PFT"); // profit order is not allowed
-
         uint64 orderId = _storage.nextOrderId++;
-        bytes32[3] memory data = LibOrder.encodeWithdrawalOrder(
+        _storage.orders.add(
             orderId,
-            subAccountId,
-            rawAmount,
-            profitTokenId,
-            isProfit,
-            _blockTimestamp()
+            LibOrder.encodeWithdrawalOrder(orderId, subAccountId, rawAmount, 0, false, _blockTimestamp())
         );
-        _storage.orders.add(orderId, data);
-
-        emit NewWithdrawalOrder(subAccountId, orderId, rawAmount, profitTokenId, isProfit);
+        emit NewWithdrawalOrder(subAccountId, orderId, rawAmount);
     }
 
     /**
-     * @notice Rebalance pool liquidity. Swap token 0 for token 1.
-     *
-     *         msg.sender must implement IMuxRebalancerCallback.
-     * @param  tokenId0      asset.id to be swapped out of the pool.
-     * @param  tokenId1      asset.id to be swapped into the pool.
-     * @param  rawAmount0    token 0 amount. decimals = erc20.decimals.
-     * @param  maxRawAmount1 max token 1 that rebalancer is willing to pay. decimals = erc20.decimals.
-     * @param  userData      any user defined data.
+     * @notice Open/close a position. called by Broker.
      */
-    function placeRebalanceOrder(
-        uint8 tokenId0,
-        uint8 tokenId1,
-        uint96 rawAmount0, // erc20.decimals
-        uint96 maxRawAmount1, // erc20.decimals
-        bytes32 userData
-    ) external onlyRebalancer nonReentrant {
-        require(rawAmount0 != 0, "A=0"); // Amount Is Zero
-        address rebalancer = _msgSender();
-        uint64 orderId = _storage.nextOrderId++;
-        bytes32[3] memory data = LibOrder.encodeRebalanceOrder(
-            orderId,
-            rebalancer,
-            tokenId0,
-            tokenId1,
-            rawAmount0,
-            maxRawAmount1,
-            userData
-        );
-        _storage.orders.add(orderId, data);
-        emit NewRebalanceOrder(rebalancer, orderId, tokenId0, tokenId1, rawAmount0, maxRawAmount1, userData);
-    }
-
-    /**
-     * @dev   Open/close a position. called by Broker.
-     *
-     * @param orderId           order id.
-     * @param collateralPrice   collateral price. decimals = 18.
-     * @param assetPrice        asset price. decimals = 18.
-     * @param profitAssetPrice  profit asset price. decimals = 18.
-     */
-    function fillPositionOrder(
-        uint64 orderId,
-        uint96 collateralPrice,
-        uint96 assetPrice,
-        uint96 profitAssetPrice // only used when !isLong
-    ) external onlyBroker whenPositionOrderEnabled nonReentrant {
-        require(_storage.orders.contains(orderId), "OID"); // can not find this OrderID
-        bytes32[3] memory orderData = _storage.orders.get(orderId);
-        _storage.orders.remove(orderId);
-        OrderType orderType = LibOrder.getOrderType(orderData);
-        require(orderType == OrderType.PositionOrder, "TYP"); // order TYPe mismatch
-
+    function fillPositionOrder(uint64 orderId) external onlyBroker whenPositionOrderEnabled nonReentrant {
+        bytes32[3] memory orderData = _take(orderId, OrderType.PositionOrder);
         PositionOrder memory order = orderData.decodePositionOrder();
         require(_blockTimestamp() <= _positionOrderDeadline(order), "EXP"); // EXPired
         uint96 tradingPrice;
         if (order.isOpenPosition()) {
-            tradingPrice = LibOrderBook.fillOpenPositionOrder(
-                _storage,
-                _blockTimestamp(),
-                orderId,
-                collateralPrice,
-                assetPrice,
-                order
-            );
+            tradingPrice = LibOrderBook.fillOpenPositionOrder(_storage, _blockTimestamp(), orderId, order);
         } else {
-            tradingPrice = LibOrderBook.fillClosePositionOrder(
-                _storage,
-                _blockTimestamp(),
-                orderId,
-                collateralPrice,
-                assetPrice,
-                profitAssetPrice,
-                order
-            );
+            tradingPrice = LibOrderBook.fillClosePositionOrder(_storage, orderId, order);
         }
         // price check
         if (!order.isMarketOrder()) {
@@ -321,179 +165,41 @@ contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
                 require(tradingPrice >= order.price, "LMT"); // LiMiTed by limitPrice
             }
         }
-
-        emit FillOrder(orderId, orderType, orderData);
-    }
-
-    // deprecated
-    function fillLiquidityOrder(
-        uint64 orderId,
-        uint96 assetPrice,
-        uint96 mlpPrice,
-        uint96 currentAssetValue,
-        uint96 targetAssetValue
-    ) external onlyBroker whenLiquidityOrderEnabled nonReentrant {
-        require(_storage.orders.contains(orderId), "OID"); // can not find this OrderID
-        bytes32[3] memory orderData = _storage.orders.get(orderId);
-        _storage.orders.remove(orderId);
-        LiquidityOrder memory order = LibOrder.decodeLiquidityOrder(orderData);
-        _fillLiquidityOrder(orderData, order, orderId, assetPrice, mlpPrice, currentAssetValue, targetAssetValue);
+        emit FillOrder(orderId, OrderType.PositionOrder, orderData);
     }
 
     /**
-     * @dev   Add/remove liquidity. called by Broker.
-     *
-     *        Check _getLiquidityFeeRate in Liquidity.sol on how to calculate liquidity fee.
-     * @param orderId           order id.
-     * @param mlpPrice          mlp price. decimals = 18.
-     * @param currentAssetValue liquidity USD value of a single asset in all chains (even if tokenId is a stable asset). decimals = 18.
-     * @param targetAssetValue  weight / Σ weight * total liquidity USD value in all chains. decimals = 18.
-     * @param indexPrices       all token prices. decimals = 18.
-     *
+     * @notice Add/remove liquidity. called by Broker. The pool computes the LP token price itself.
      */
-    function fillLiquidityOrder2(
-        uint64 orderId,
-        uint96 mlpPrice,
-        uint96 currentAssetValue,
-        uint96 targetAssetValue,
-        uint96[] memory indexPrices
-    ) external onlyBroker whenLiquidityOrderEnabled nonReentrant {
-        emit ReportLiquidityOrderPrice(orderId, indexPrices);
-
-        require(_storage.orders.contains(orderId), "OID"); // can not find this OrderID
-        bytes32[3] memory orderData = _storage.orders.get(orderId);
-        _storage.orders.remove(orderId);
-        LiquidityOrder memory order = LibOrder.decodeLiquidityOrder(orderData);
-
-        for (uint256 i = 0; i < indexPrices.length; i++) {
-            require(indexPrices[i] != 0, "P=0"); // Price Is Zero
-        }
-        uint96 assetPrice = indexPrices[order.assetId];
-        _fillLiquidityOrder(orderData, order, orderId, assetPrice, mlpPrice, currentAssetValue, targetAssetValue);
-    }
-
-    function _fillLiquidityOrder(
-        bytes32[3] memory orderData,
-        LiquidityOrder memory order,
-        uint64 orderId,
-        uint96 assetPrice,
-        uint96 mlpPrice,
-        uint96 currentAssetValue,
-        uint96 targetAssetValue
-    ) internal {
-        require(LibOrder.getOrderType(orderData) == OrderType.LiquidityOrder, "TYP"); // order TYPe mismatch
-        if (_storage.callbackWhitelist[order.account]) {
-            bool isValid;
-            try
-                ILiquidityCallback(order.account).beforeFillLiquidityOrder{ gas: _callbackGasLimit() }(
-                    order,
-                    assetPrice,
-                    mlpPrice,
-                    currentAssetValue,
-                    targetAssetValue
-                )
-            returns (bool _isValid) {
-                isValid = _isValid;
-            } catch {
-                isValid = false;
-            }
-            if (!isValid) {
-                _cancelLiquidityOrder(order);
-                emit CancelOrder(orderId, OrderType.LiquidityOrder, orderData);
-                return;
-            }
-        }
-        uint256 outAmount;
-        if (order.rawAmount != 0) {
-            outAmount = LibOrderBook.fillLiquidityOrder(
-                _storage,
-                _blockTimestamp(),
-                assetPrice,
-                mlpPrice,
-                currentAssetValue,
-                targetAssetValue,
-                orderData
-            );
-        } else {
-            require(_storage.callbackWhitelist[order.account], "NCB");
-            outAmount = 0;
-        }
-        if (_storage.callbackWhitelist[order.account]) {
-            ILiquidityCallback(order.account).afterFillLiquidityOrder{ gas: _callbackGasLimit() }(
-                order,
-                outAmount,
-                assetPrice,
-                mlpPrice,
-                currentAssetValue,
-                targetAssetValue
-            );
-        }
+    function fillLiquidityOrder(uint64 orderId) external onlyBroker whenLiquidityOrderEnabled nonReentrant {
+        bytes32[3] memory orderData = _take(orderId, OrderType.LiquidityOrder);
+        LibOrderBook.fillLiquidityOrder(_storage, _blockTimestamp(), orderData.decodeLiquidityOrder());
         emit FillOrder(orderId, OrderType.LiquidityOrder, orderData);
     }
 
     /**
-     * @dev   Withdraw collateral/profit. called by Broker.
-     *
-     * @param orderId           order id.
-     * @param collateralPrice   collateral price. decimals = 18.
-     * @param assetPrice        asset price. decimals = 18.
-     * @param profitAssetPrice  not used anymore
+     * @notice Withdraw collateral. called by Broker.
      */
-    function fillWithdrawalOrder(
-        uint64 orderId,
-        uint96 collateralPrice,
-        uint96 assetPrice,
-        uint96 profitAssetPrice // only used when !isLong
-    ) external onlyBroker nonReentrant {
-        require(_storage.orders.contains(orderId), "OID"); // can not find this OrderID
-        bytes32[3] memory orderData = _storage.orders.get(orderId);
-        _storage.orders.remove(orderId);
-        OrderType orderType = LibOrder.getOrderType(orderData);
-        require(orderType == OrderType.WithdrawalOrder, "TYP"); // order TYPe mismatch
-
+    function fillWithdrawalOrder(uint64 orderId) external onlyBroker nonReentrant {
+        bytes32[3] memory orderData = _take(orderId, OrderType.WithdrawalOrder);
         WithdrawalOrder memory order = orderData.decodeWithdrawalOrder();
         require(_blockTimestamp() <= order.placeOrderTime + _storage.marketOrderTimeout, "EXP"); // EXPired
-        require(!order.isProfit, "PFT"); // profit order is not allowed
-        _storage.pool.withdrawCollateral(order.subAccountId, order.rawAmount, collateralPrice, assetPrice);
-
-        emit FillOrder(orderId, orderType, orderData);
+        _storage.pool.withdrawCollateral(order.subAccountId, order.rawAmount, order.placeOrderTime);
+        emit FillOrder(orderId, OrderType.WithdrawalOrder, orderData);
     }
 
-    /**
-     * @dev   Rebalance. called by Broker.
-     *
-     * @param orderId  order id.
-     * @param price0   price of token 0. decimals = 18.
-     * @param price1   price of token 1. decimals = 18.
-     */
-    function fillRebalanceOrder(
-        uint64 orderId,
-        uint96 price0,
-        uint96 price1
-    ) external onlyBroker whenLiquidityOrderEnabled nonReentrant {
+    function _take(uint64 orderId, OrderType orderType) private returns (bytes32[3] memory orderData) {
         require(_storage.orders.contains(orderId), "OID"); // can not find this OrderID
-        bytes32[3] memory orderData = _storage.orders.get(orderId);
+        orderData = _storage.orders.get(orderId);
+        require(LibOrder.getOrderType(orderData) == orderType, "TYP"); // order TYPe mismatch
         _storage.orders.remove(orderId);
-        OrderType orderType = LibOrder.getOrderType(orderData);
-        require(orderType == OrderType.RebalanceOrder, "TYP"); // order TYPe mismatch
-
-        RebalanceOrder memory order = orderData.decodeRebalanceOrder();
-        _storage.pool.rebalance(
-            order.rebalancer,
-            order.tokenId0,
-            order.tokenId1,
-            order.rawAmount0,
-            order.maxRawAmount1,
-            order.userData,
-            price0,
-            price1
-        );
-
-        emit FillOrder(orderId, orderType, orderData);
     }
 
     /**
-     * @notice Cancel an Order by orderId.
+     * @notice Cancel an Order by orderId. The owner can cancel after cancelCoolDown, a Broker after the order expired.
+     *
+     *         The cool-down gives keepers time to fill first. Without it, a trader could see the new price and cancel
+     *         only the orders that turned out badly.
      */
     function cancelOrder(uint64 orderId) external nonReentrant {
         require(_storage.orders.contains(orderId), "OID"); // can not find this OrderID
@@ -502,167 +208,68 @@ contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
 
         address account = orderData.getOrderOwner();
         OrderType orderType = LibOrder.getOrderType(orderData);
+        uint32 placedAt;
+        uint256 deadline;
         if (orderType == OrderType.PositionOrder) {
             PositionOrder memory order = orderData.decodePositionOrder();
-            if (_storage.brokers[_msgSender()]) {
-                require(_blockTimestamp() > _positionOrderDeadline(order), "EXP"); // not EXPired yet
-            } else {
-                // require(_msgSender() == account, "SND"); // SeNDer is not authorized
-                address accountOwner = orderData[0].getSubAccountOwner();
-                address msgSender = _msgSender();
-                if (_storage.aggregators[msgSender]) {
-                    // we trust aggregator
-                } else {
-                    // otherwise only account owner can place order
-                    require(accountOwner == msgSender, "SND"); // SeNDer is not authorized
-                }
-            }
-            require(_blockTimestamp() >= order.placeOrderTime + _storage.cancelCoolDown, "CLD"); // CooLDown
+            placedAt = order.placeOrderTime;
+            deadline = _positionOrderDeadline(order);
             if (order.isOpenPosition() && order.collateral > 0) {
-                address collateralAddress = _storage.pool.getAssetAddress(
-                    order.subAccountId.getSubAccountCollateralId()
-                );
-                LibOrderBook._transferOut(_storage, collateralAddress, account, order.collateral);
+                LibOrderBook._usdc(_storage).safeTransfer(account, order.collateral);
             }
             // tp/sl strategy
             delete _storage.positionOrderExtras[orderId];
             _storage.activatedTpslOrders[order.subAccountId].remove(uint256(orderId));
         } else if (orderType == OrderType.LiquidityOrder) {
-            require(_msgSender() == account, "SND"); // SeNDer is not authorized
             LiquidityOrder memory order = orderData.decodeLiquidityOrder();
-            require(_blockTimestamp() >= order.placeOrderTime + _storage.cancelCoolDown, "CLD"); // CooLDown
-            _cancelLiquidityOrder(order);
-        } else if (orderType == OrderType.WithdrawalOrder) {
+            placedAt = order.placeOrderTime;
+            deadline = type(uint256).max; // only the owner cancels
+            IERC20Upgradeable token = order.isAdding ? LibOrderBook._usdc(_storage) : _storage.lpToken;
+            token.safeTransfer(account, order.rawAmount);
+        } else {
             WithdrawalOrder memory order = orderData.decodeWithdrawalOrder();
-            if (_storage.brokers[_msgSender()]) {
-                uint256 deadline = order.placeOrderTime + _storage.marketOrderTimeout;
-                require(_blockTimestamp() > deadline, "EXP"); // not EXPired yet
-            } else {
-                // require(_msgSender() == account, "SND"); // SeNDer is not authorized
-                address accountOwner = orderData[0].getSubAccountOwner();
-                address msgSender = _msgSender();
-                if (_storage.aggregators[msgSender]) {
-                    // we trust aggregator
-                } else {
-                    // otherwise only account owner can place order
-                    require(accountOwner == msgSender, "SND"); // SeNDer is not authorized
-                }
-            }
-            require(_blockTimestamp() >= order.placeOrderTime + _storage.cancelCoolDown, "CLD"); // CooLDown
-        } else if (orderType == OrderType.RebalanceOrder) {
-            require(_msgSender() == account, "SND"); // SeNDer is not authorized
+            placedAt = order.placeOrderTime;
+            deadline = order.placeOrderTime + _storage.marketOrderTimeout;
+        }
+        if (_msgSender() == account) {
+            require(_blockTimestamp() >= placedAt + _storage.cancelCoolDown, "CLD"); // CooLDown
         } else {
-            revert();
+            require(_storage.brokers[_msgSender()], "SND"); // SeNDer is not authorized
+            require(_blockTimestamp() > deadline, "EXP"); // not EXPired yet
         }
-        emit CancelOrder(orderId, LibOrder.getOrderType(orderData), orderData);
-    }
-
-    function _cancelLiquidityOrder(LiquidityOrder memory order) internal {
-        if (order.isAdding) {
-            address collateralAddress = _storage.pool.getAssetAddress(order.assetId);
-            LibOrderBook._transferOut(_storage, collateralAddress, order.account, order.rawAmount);
-        } else {
-            _storage.mlp.safeTransfer(order.account, order.rawAmount);
-        }
-        if (_storage.callbackWhitelist[order.account]) {
-            try
-                ILiquidityCallback(order.account).afterCancelLiquidityOrder{ gas: _callbackGasLimit() }(order)
-            {} catch {}
-        }
+        emit CancelOrder(orderId, orderType, orderData);
     }
 
     /**
      * @notice Trader can withdraw all collateral only when position = 0.
      */
-    function withdrawAllCollateral(bytes32 subAccountId) external {
-        require(subAccountId.getSubAccountOwner() == _msgSender(), "SND"); // SeNDer is not authorized
+    function withdrawAllCollateral(bytes32 subAccountId) external onlyAccountOwner(subAccountId) {
         _storage.pool.withdrawAllCollateral(subAccountId);
     }
 
     /**
-     * @notice Broker can update funding each [fundingInterval] seconds by specifying utilizations.
-     *
-     *         Check _getFundingRate in Liquidity.sol on how to calculate funding rate.
-     * @param  stableUtilization    Stable coin utilization in all chains. decimals = 5.
-     * @param  unstableTokenIds     All unstable Asset id(s) MUST be passed in order. ex: 1, 2, 5, 6, ...
-     * @param  unstableUtilizations Unstable Asset utilizations in all chains decimals = 5.
-     * @param  unstablePrices       Unstable Asset prices decimals = 18.
-     */
-    function updateFundingState(
-        uint32 stableUtilization, // 1e5
-        uint8[] calldata unstableTokenIds,
-        uint32[] calldata unstableUtilizations, // 1e5
-        uint96[] calldata unstablePrices // 1e18
-    ) external onlyBroker {
-        _storage.pool.updateFundingState(stableUtilization, unstableTokenIds, unstableUtilizations, unstablePrices);
-    }
-
-    /**
-     * @notice Broker can claim funding fee if a position is not closed.
-     */
-    function collectFundingFee(bytes32 subAccountId, uint96 collateralPrice, uint96 assetPrice) external onlyBroker {
-        _storage.pool.openPosition(subAccountId, 0 /* size */, collateralPrice, assetPrice);
-    }
-
-    /**
      * @notice Deposit collateral into a subAccount.
-     *
-     * @param  subAccountId       sub account id. see LibSubAccount.decodeSubAccountId.
-     * @param  collateralAmount   collateral amount. decimals = erc20.decimals.
      */
-    function depositCollateral(bytes32 subAccountId, uint256 collateralAmount) external payable {
-        LibSubAccount.DecodedSubAccountId memory account = subAccountId.decodeSubAccountId();
-        address msgSender = _msgSender();
-        address accountOwner = subAccountId.getSubAccountOwner();
-        if (_storage.aggregators[msgSender]) {
-            // we trust aggregator
-        } else {
-            // otherwise only account owner can place order
-            require(accountOwner == msgSender, "SND"); // SeNDer is not authorized
-        }
+    function depositCollateral(
+        bytes32 subAccountId,
+        uint256 collateralAmount // erc20.decimals
+    ) external nonReentrant onlyAccountOwner(subAccountId) {
         require(collateralAmount != 0, "C=0"); // Collateral Is Zero
-        address collateralAddress = _storage.pool.getAssetAddress(account.collateralId);
-        LibOrderBook._transferIn(_storage, accountOwner, collateralAddress, address(_storage.pool), collateralAmount);
+        LibOrderBook._usdc(_storage).safeTransferFrom(_msgSender(), address(_storage.pool), collateralAmount);
         _storage.pool.depositCollateral(subAccountId, collateralAmount);
     }
 
-    function liquidate(
-        bytes32 subAccountId,
-        uint8 profitAssetId, // only used when !isLong
-        uint96 collateralPrice,
-        uint96 assetPrice,
-        uint96 profitAssetPrice // only used when !isLong
-    ) external onlyBroker {
-        _storage.pool.liquidate(subAccountId, profitAssetId, collateralPrice, assetPrice, profitAssetPrice);
+    /**
+     * @notice Close a position that no longer has its maintenance margin. called by Broker.
+     */
+    function liquidate(bytes32 subAccountId) external onlyBroker nonReentrant {
+        _storage.pool.liquidate(subAccountId);
         // auto withdraw
-        (uint96 collateral, , , , ) = _storage.pool.getSubAccount(subAccountId);
-        if (collateral > 0) {
+        if (_storage.pool.getSubAccount(subAccountId).collateral > 0) {
             _storage.pool.withdrawAllCollateral(subAccountId);
         }
         // cancel activated tp/sl orders
         LibOrderBook.cancelActivatedTpslOrders(_storage, subAccountId);
-    }
-
-    function redeemMuxToken(uint8 tokenId, uint96 muxTokenAmount) external {
-        address trader = _msgSender();
-        LibOrderBook.redeemMuxToken(_storage, trader, tokenId, muxTokenAmount);
-    }
-
-    // deprecated
-    function claimBrokerGasRebate() external onlyBroker returns (uint256 rawAmount) {
-        return _storage.pool.claimBrokerGasRebate(msg.sender);
-    }
-
-    /**
-     * @dev Broker can withdraw brokerGasRebate.
-     */
-    function claimBrokerGasRebate2(uint96 nativeTokenPrice) external onlyBroker returns (uint256 rawAmount) {
-        emit ReportBrokerGasRebatePrice(nativeTokenPrice);
-        return _storage.pool.claimBrokerGasRebate(msg.sender);
-    }
-
-    function _callbackGasLimit() internal view returns (uint256) {
-        return _storage.callbackGasLimit == 0 ? gasleft() : _storage.callbackGasLimit;
     }
 
     function _blockTimestamp() internal view virtual returns (uint32) {
@@ -672,8 +279,8 @@ contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
     function _positionOrderDeadline(PositionOrder memory order) internal view returns (uint32) {
         if (order.isMarketOrder()) {
             return order.placeOrderTime + _storage.marketOrderTimeout;
-        } else {
-            return order.placeOrderTime + LibMath.min32(uint32(order.expire10s) * 10, _storage.maxLimitOrderTimeout);
         }
+        // limit orders were checked against maxLimitOrderTimeout when placed
+        return order.placeOrderTime + LibMath.min32(uint32(order.expire10s) * 10, _storage.maxLimitOrderTimeout);
     }
 }
