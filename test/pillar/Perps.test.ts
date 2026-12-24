@@ -329,6 +329,19 @@ describe("Credit protection perps", () => {
       for (const x of [f.sub(f.buyer, true), f.sub(f.third, true), f.sub(f.seller, false)]) await f.pool.settlePosition(x)
       await f.book.connect(f.broker).fillLiquidityOrder(l)
     })
+    it("if the losses are larger than the pool, the owner can add money so that everyone is still paid", async () => {
+      const g = await perpFixture(); await g.pool.setNumbers(0, 100_000); await g.addLp(g.lp, 50_000)
+      await g.open(g.buyer, true, 600, 10_000); await g.pool.haltMarket(1); await g.pool.settleMarket(1, 10_000) // owes 54,000
+      const B = g.sub(g.buyer, true)
+      await expect(g.pool.settlePosition(B)).to.be.revertedWith("LIQ")
+      await g.book.connect(g.third).placeLiquidityOrder(usd(10_000), true); const l = await g.lastId(); await g.again(1)
+      await expect(g.book.connect(g.broker).fillLiquidityOrder(l)).to.be.revertedWith("SET") // nobody else can help
+      await g.usdc.mint(g.owner.address, usd(5_000)); await g.usdc.approve(g.pool.address, usd(5_000))
+      await g.usdc.connect(g.third).approve(g.pool.address, usd(5_000)); await expect(g.pool.connect(g.third).addFunds(usd(5_000))).to.be.reverted
+      await g.pool.addFunds(usd(5_000)); const b0 = await g.bal(g.buyer); await g.pool.settlePosition(B)
+      near((await g.bal(g.buyer)) - b0, 54_000 + 10_000 - 30, 2)
+      const b = await g.books(); near(b.held, b.collateral + b.cash + b.fees, 0.001); near(b.held, b.equity + b.value + b.fees, 0.001)
+    })
     it("only the owner settles, in two steps, once", async () => {
       await expect(f.pool.settleMarket(1, 40_000)).to.be.revertedWith("!HT")
       await f.pool.setMaintainer(f.third.address)

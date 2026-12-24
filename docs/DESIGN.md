@@ -161,7 +161,8 @@ the payout is real.
 
 A default runs in two steps. The maintainer **halts** the market: no trades, liquidations or premium, and no pool deposits
 or withdrawals in any market. The owner then **settles** it at a recovery value, or **resumes** it after a false alarm.
-Anyone can trigger each payout. Pool withdrawals stay blocked until every position is paid.
+Anyone can trigger each payout. Pool withdrawals stay blocked until every position is paid. If losses ever exceed the pool,
+winners can't be paid until the owner adds money with `addFunds`.
 
 | Starting risk parameter | Buyer | Seller |
 |---|---|---|

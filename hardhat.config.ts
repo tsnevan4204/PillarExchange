@@ -4,6 +4,10 @@ import "@nomiclabs/hardhat-waffle"
 import "@nomicfoundation/hardhat-verify"
 import { existsSync, readFileSync } from "fs"
 
+// Hardhat and its verifier read only http_proxy, whatever the protocol
+const proxy = process.env.https_proxy || process.env.HTTPS_PROXY
+if (proxy) process.env.http_proxy ??= proxy
+
 // written by scripts/keys.ts and never committed
 const keys = existsSync(".local/keys.json") ? JSON.parse(readFileSync(".local/keys.json", "utf8")) : {}
 const FUJI = "https://api.avax-test.network/ext/bc/C/rpc"

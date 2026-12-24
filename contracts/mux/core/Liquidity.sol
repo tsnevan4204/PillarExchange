@@ -79,6 +79,17 @@ contract Liquidity is Market {
         _updateSequence();
     }
 
+    /// @notice Give money to the pool, for no LP tokens. Works during a default, when deposits are blocked: if the losses are
+    ///         larger than the pool, this is the only way to pay everyone and unlock it.
+    function addFunds(uint256 rawAmount) external onlyOwner {
+        Asset storage usdc = _usdc();
+        IERC20Upgradeable(usdc.tokenAddress).safeTransferFrom(msg.sender, address(this), rawAmount);
+        uint96 wadAmount = usdc.toWad(rawAmount);
+        usdc.spotLiquidity += wadAmount;
+        emit AddFunds(wadAmount);
+        _updateSequence();
+    }
+
     function withdrawCollectedFee() external {
         require(_storage.vault != address(0), "VLT"); // bad VauLT
         Asset storage usdc = _usdc();

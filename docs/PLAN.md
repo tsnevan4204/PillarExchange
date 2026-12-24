@@ -37,9 +37,8 @@ Defaults are what will be built unless you say otherwise.
 | Need | For | Notes |
 |---|---|---|
 | A wallet **address** to own the contracts | Deploying | Address only. Never send a private key or seed phrase |
-| 0.5 test AVAX sent to the deployer address | Deploying | Free from the Fuji faucet. Gas is nearly free there now; this leaves a margin |
+| 0.5 test AVAX sent to the deployer address | Deploying | Free from the Fuji faucet. The [official faucet](https://build.avax.network/console/primary-network/faucet) needs a Builder Hub login. Gas is nearly free there now; this leaves a margin |
 | Somewhere to run the publisher and keeper | After deploying | Any small always-on machine |
-| Access to `api.routescan.io` | Showing source on Snowtrace | Only blocked in the cloud session; works from an ordinary computer |
 | An answer from FINRA on derived index data | Selling feeds | Start now; likely the slowest item |
 
 Not needed: Alchemy/Infura keys, real AVAX, real USDC, or a data vendor key.
