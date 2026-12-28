@@ -96,18 +96,50 @@ const journeys = {
     near(money(await h.text("#bal")), 99900, 150, "cash after a round trip")
   },
 
+  async "buys one bond, manages a position and sees it all in the portfolio"(h) {
+    const { page } = h, bp = async () => parseFloat(await h.text("#stats b"))
+    const marginIs = (v) => page.waitForFunction((v) => Math.abs(Number(document.querySelector("#table tbody td:nth-child(7)").textContent.replace(/[$,]/g, "")) - v) < 1, v)
+    await h.open("#/portfolio"); await h.waitText("#gate", "Connect a wallet"); await h.go("#/bonds"); await page.click("#singles tr:first-child a"); await h.waitText("h1", "Apple"); await h.funds()
+    await page.fill("#amt", "10000"); await page.click("#go"); await h.toast("Bond bought"); await h.waitText("#bal", "$90,000.00"); await page.waitForSelector("#chart svg"); await h.shot("bond")
+    await h.go("#/bonds/AAPL"); await page.fill("#amt", "5000"); await page.click("#go"); await h.toast("Bought"); await h.go("#/trade/AAPL"); await page.fill("#size", "8000"); await page.fill("#lev", "4"); await page.click("#go"); await h.toast("Order filled: AAPL")
+    await page.click("#table button:has-text('Manage')"); const margin = money(await h.cell(1, 7))
+    await page.fill("#mamt", "300"); await page.click("#madd"); await h.toast("Margin added"); await marginIs(margin + 300); await page.fill("#mamt", "90000"); await page.click("#mtake"); await h.toast("You can withdraw up to")
+    await page.fill("#mamt", "200"); await page.click("#mtake"); await h.toast("Withdrawal placed"); await h.toast("Margin withdrawn"); await marginIs(margin + 100)
+    await page.fill("#mpart", "3,000"); await page.click("#mclose"); await h.toast("Closing at the next price"); await h.toast("Position closed"); await page.waitForFunction(() => document.querySelector("#table tbody td:nth-child(3)")?.textContent === "$5,000")
+    await page.fill("#mpart", "9000"); await page.click("#mclose"); await h.toast("smaller than that"); const at = await bp(); await page.fill("#mtp", String(Math.round(at - 10))); await page.click("#mset"); await h.toast("must be above")
+    await page.fill("#mtp", String(Math.round(at + 400))); await page.fill("#msl", String(Math.max(1, Math.round(at / 3)))); await h.shot("manage"); await page.click("#mset"); await h.toast("stop loss set"); await h.waitText("#mexit", "Already set"); assert(await page.isDisabled("#mset"))
+    await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "Take profit"); await h.waitText("#table", "Stop loss")
+    await h.go("#/portfolio"); await h.waitText("#risk", "Apple"); await h.shot("portfolio"); near(money(await h.text("#total")), 99980, 80, "portfolio total")
+    const row = (c) => page.textContent(`#risk tr:first-child td:nth-child(${c})`), lose = money(await row(3)), won = money(await row(4)), net = money(await row(5)); assert(lose < 0 && won > 0, `${lose} ${won}`); near(net, lose + won, 0.02, "net risk"); near(money(await row(2)), 14985, 40, "bonds")
+    await h.go("#/trade/AAPL"); await page.click("#table button:has-text('Close')"); await h.toast("Position closed"); await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "No open orders")
+    await h.go("#/bonds/AAPL/AAPL-2028"); await page.click("#side button:has-text('Sell')"); await page.click("#max"); await page.click("#go"); await h.toast("Bond sold"); await page.waitForFunction(() => document.querySelector("#max").textContent.startsWith("$0.0"))
+  },
+
+  async "a stop loss closes the position"(h) {
+    const { page } = h
+    await h.open("#/trade/ORCL"); await h.funds(); await page.click("#side button:has-text('Sell')"); await page.fill("#size", "5000"); await page.click("#go"); await h.toast("Order filled: ORCL"); await page.click("#table button:has-text('Manage')")
+    const at = parseFloat(await h.text("#stats b")); if (at > 180) return; await page.fill("#mtp", "20"); await page.fill("#msl", "170"); await page.click("#mset"); await h.toast("stop loss set") // Oracle is about to jump 100bp
+    await h.toast("Position closed"); await h.waitText("#table", "No positions"); await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "No open orders"); await page.click("#list button:has-text('Activity')"); await h.waitText("#table", "Closed"); assert(money(await h.cell(1, 4)) < -100, "the jump cost money")
+  },
+
+  async "reads the feeds"(h) {
+    const { page } = h
+    await h.open("#/feeds"); assert.equal(await page.$$eval("main tbody tr", (r) => r.length), 30); await h.shot("feeds"); await page.click("#fORCL a:has-text('Credit spread')"); await h.waitText("h1", "Oracle: credit spread"); await h.waitText("#stats", "Prints so far"); await page.waitForSelector("#chart svg"); await page.waitForSelector("#rows tr:nth-child(2)")
+    const v = await h.text("#p"); assert(/bp$/.test(v), v); await h.shot("feed"); await h.go("#/feeds/BOND.CRWV-NOPE"); await h.waitText("h1", "Price feeds")
+  },
+
   async "reads every page on a phone"(h) {
     const { page } = h
-    for (const [hash, name] of [["#/bonds", "bonds"], ["#/bonds/AAPL", "basket"], ["#/trade/CRWV", "trade"], ["#/pool", "pool"]]) {
+    for (const [hash, name] of [["#/bonds", "bonds"], ["#/bonds/AAPL", "basket"], ["#/trade/CRWV", "trade"], ["#/pool", "pool"], ["#/portfolio", "portfolio"], ["#/feeds", "feeds"], ["#/feeds/CDS.ORCL.5Y.MARK", "feed"], ["#/bonds/ORCL/ORCL-2036", "bond"]]) {
       await h.go(hash).catch(() => {}); if (hash === "#/bonds") await h.open(hash); await page.waitForTimeout(600); await h.fits(name); await h.shot("phone-" + name)
     }
-    await h.funds(); await h.go("#/trade/CRWV"); await page.fill("#size", "5000"); await page.tap("#go"); await h.toast("Order filled: CRWV"); await h.waitText("#table", "CoreWeave"); await h.fits("trade with a position")
+    await h.funds(); await h.go("#/trade/CRWV"); await page.fill("#size", "5000"); await page.tap("#go"); await h.toast("Order filled: CRWV"); await h.waitText("#table", "CoreWeave"); await page.click("#table button:has-text('Manage')"); await h.fits("trade with a position"); await h.shot("phone-manage")
   },
 
   async "works with the keyboard and names every control"(h) {
     const { page } = h
     await h.open("#/trade/AAPL"); await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => document.activeElement.textContent), "Skip to content")
-    for (const hash of ["#/bonds", "#/bonds/CRWV", "#/trade/AAPL", "#/pool"]) {
+    for (const hash of ["#/bonds", "#/bonds/CRWV", "#/trade/AAPL", "#/pool", "#/portfolio", "#/feeds", "#/feeds/PILLAR.AAPL.YIELD", "#/bonds/AAPL/AAPL-2028"]) {
       await h.go(hash); await page.waitForTimeout(200)
       const bad = await page.$$eval("button,a,input", (all) => all.filter((e) => !(e.textContent.trim() || e.getAttribute("aria-label") || e.closest("label") || (e.id && document.querySelector(`label[for="${e.id}"]`)))).map((e) => e.outerHTML))
       assert.deepEqual(bad, [], hash); assert.equal(await page.$$eval("h1", (x) => x.length), 1)
@@ -154,8 +186,11 @@ async function main() {
   const browser = await chromium.launch()
   try {
     while (!out.includes("running at")) { if (demo.exitCode !== null) throw new Error(out); await new Promise((r) => setTimeout(r, 100)) }
-    const o = { 1: { wallet: wallet(11, { chain: "0x1" }) }, 2: { wallet: wallet(12) }, 3: { device: devices["iPhone 13"], wallet: wallet(13) }, 5: { expectErrors: true } }
-    await Promise.all(Object.entries(journeys).map(([name, fn], i) => person(browser, name, fn, o[i])))
+    const o = {
+      "uses a wallet on": { wallet: wallet(11, { chain: "0x1" }) }, "deposits in": { wallet: wallet(12) }, "reads every page": { device: devices["iPhone 13"], wallet: wallet(13) }, "says so when": { expectErrors: true },
+      "buys one bond": { wallet: wallet(16) }, "a stop loss": { wallet: wallet(17) },
+    }, options = (name) => o[Object.keys(o).find((k) => name.startsWith(k))]
+    await Promise.all(Object.entries(journeys).map(([name, fn]) => person(browser, name, fn, options(name))))
     await person(browser, "is paid when CoreWeave defaults", creditEvent, { wallet: wallet(14) }) // last: it freezes the pool for a while
     await Promise.all([person(browser, "the owner halts, resumes and settles", ownerDesk, { wallet: wallet(0) }), person(browser, "nobody else can use the owner page", outsider, { wallet: wallet(15) })])
     await person(browser, "a new owner accepts ownership", newOwner, { wallet: wallet(15) })

@@ -1,0 +1,82 @@
+// Uses the deployed app like real people would, on Fuji, with throwaway wallets:  npm run e2e:fuji
+// Needs `npm run services` running, and a little test AVAX left in the deployer. Prints come every few minutes, so this is slow.
+// The deposits stay in the pool, so that visitors have something to trade against.
+const { createServer } = require("http"), { join, extname, normalize } = require("path"), fs = require("fs"), assert = require("assert")
+const { providers, Wallet, utils } = require("ethers"), { chromium } = require("playwright")
+const ROOT = join(__dirname, ".."), APP = join(ROOT, "app", "public"), PORT = 5373, SHOTS = process.env.SHOTS, SLOW = Number(process.env.WAIT || 1500) * 1000
+const d = JSON.parse(fs.readFileSync(join(APP, "deployment.json"))), rpc = new providers.StaticJsonRpcProvider(d.rpc, d.chainId)
+const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".svg": "image/svg+xml", ".woff2": "font/woff2" }
+const near = (a, b, tol, what) => assert(Math.abs(a - b) <= tol, `${what}: ${a}, expected ${b} ± ${tol}`)
+const money = (s) => { const m = s.replace(/,/g, "").match(/([−-]?)\+?\$([\d.]+)/); return m ? (m[1] ? -1 : 1) * Number(m[2]) : NaN }
+
+const FILE = join(ROOT, ".local", "test-keys.json"), saved = fs.existsSync(FILE) ? JSON.parse(fs.readFileSync(FILE)) : {}
+const NAMES = ["lp1", "lp2", "lp3", "hedger", "seller"]
+for (const k of NAMES) saved[k] ??= Wallet.createRandom().privateKey
+fs.writeFileSync(FILE, JSON.stringify(saved, null, 1), { mode: 0o600 })
+const w = Object.fromEntries(NAMES.map((k) => [k, new Wallet(saved[k], rpc)]))
+
+/** A browser wallet. Signing happens here, so no key ever enters the page. */
+async function wallet(page, who) {
+  await page.exposeFunction("walletCall", async (method, params) => {
+    if (method === "eth_sendTransaction") {
+      const { from, gas, ...tx } = params[0]; return (await who.sendTransaction({ ...tx, gasLimit: gas })).hash
+    }
+    return rpc.send(method, params || [])
+  })
+  await page.addInitScript(({ me, chain }) => {
+    window.ethereum = { on() {}, async request({ method, params }) {
+      if (method === "eth_chainId") return chain
+      if (method === "eth_accounts" || method === "eth_requestAccounts") return [me]
+      return window.walletCall(method, params)
+    } }
+  }, { me: who.address, chain: utils.hexValue(d.chainId) })
+}
+async function person(browser, name, who, fn) {
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 2 }), page = await ctx.newPage(), t = Date.now()
+  page.setDefaultTimeout(60000); page.on("pageerror", (e) => console.log(`     ${name}: page error ${e.message}`)); await wallet(page, who)
+  await page.addInitScript(() => { window.said = []; new MutationObserver((l) => l.forEach((m) => m.target.id === "toast" && m.addedNodes.forEach((x) => window.said.push(x.textContent)))).observe(document, { childList: true, subtree: true }) })
+  const h = {
+    page, text: (s) => page.textContent(s), go: async (x) => { await page.evaluate((v) => { location.hash = v }, x); await page.waitForTimeout(300) },
+    open: async (x) => { await page.goto(`http://localhost:${PORT}/${x}`); await page.waitForSelector("#bal") },
+    said: async (t, wait = 60000) => { await page.waitForFunction((t) => { const i = window.said.findIndex((x) => x.includes(t)); if (i < 0) return false; window.said.splice(i, 1); return true }, t, { timeout: wait }); console.log(`     ${name}: ${t}`) },
+    has: (s, t, wait = 60000) => page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent.includes(t), [s, t], { timeout: wait }),
+    shot: async (f) => { if (SHOTS) { await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({ path: join(SHOTS, f + ".png"), fullPage: true }) } },
+    funds: async () => { if (money(await page.textContent("#bal")) < 50000) { await page.click("#faucet"); await h.said("test USDC added") } await page.waitForFunction(() => Number(document.querySelector("#bal").textContent.replace(/[$,]/g, "")) >= 50000) },
+  }
+  try { await fn(h); console.log(`ok   ${name} (${Math.round((Date.now() - t) / 1000)}s)`) }
+  catch (e) { process.exitCode = 1; console.log(`FAIL ${name}: ${e.message.split("\n").slice(0, 3).join(" | ")} [said: ${await page.evaluate(() => window.said.join(" / ")).catch(() => "")}]`); await h.shot("failed-" + name.replace(/\W+/g, "-")).catch(() => {}) }
+  finally { await ctx.close() }
+}
+const deposit = async (h) => {
+  const { page } = h; await h.open("#/pool"); await h.funds(); await page.click("#max"); await page.click("#go"); await h.said("Deposit placed"); await h.said("Deposit added", SLOW); await h.shot("fuji-pool")
+}
+async function hedger(h) {
+  const { page } = h; await h.open("#/bonds/ORCL/ORCL-2035"); await h.funds(); const start = money(await h.text("#bal"))
+  await page.fill("#amt", "5000"); await page.click("#go"); await h.said("Bond bought"); await h.shot("fuji-bond")
+  await h.go("#/bonds/ORCL"); await page.fill("#amt", "10000"); await page.click("#go"); await h.said("Order placed"); await h.said("Bought", SLOW); await page.waitForSelector("#hedge a"); await h.shot("fuji-basket")
+  await h.go("#/portfolio"); await page.click("#risk a:has-text('Hedge')"); await page.waitForSelector("#size"); await page.click("#go"); await h.said("Order placed"); await h.said("Order filled: ORCL", SLOW)
+  await page.click("#table button:has-text('Manage')"); await page.fill("#mamt", "300"); await page.click("#madd"); await h.said("Margin added")
+  await page.fill("#mpart", "2000"); await page.click("#mclose"); await h.said("Closing at the next price"); await h.said("Position closed", SLOW); await h.shot("fuji-trade")
+  await h.go("#/portfolio"); await h.has("#risk", "Oracle"); near(money(await h.text("#total")), start, start * 0.03, "portfolio total"); await h.shot("fuji-portfolio")
+  const cell = (c) => page.textContent(`#risk tr:nth-child(2) td:nth-child(${c})`); const lose = money(await cell(3)), won = money(await cell(4)); assert(lose < 0 && won > -lose * 0.6, `hedge ${won} against ${lose}`)
+  await page.click("#list button:has-text('Activity')"); await h.has("#table", "Closed"); await h.has("#table", "Opened"); await h.go("#/feeds"); await h.shot("fuji-feeds"); await h.go("#/feeds/CDS.ORCL.5Y.SPREAD"); await page.waitForSelector("#chart svg"); await h.shot("fuji-feed")
+}
+async function seller(h) {
+  const { page } = h; await h.open("#/trade/CRWV"); await h.funds(); await page.click("#side button:has-text('Sell')"); await page.fill("#size", "10000"); await page.click("#go"); await h.said("Order placed"); await h.said("Order filled: CRWV", SLOW)
+  await page.click("#table button:has-text('Manage')"); await page.fill("#mtp", "150"); await page.fill("#msl", "900"); await page.click("#mset"); await h.said("stop loss set"); await page.click("#list button:has-text('Orders')"); await h.has("#table", "Stop loss")
+  await page.click("#list button:has-text('Positions')"); await page.click("#table button:has-text('Close')"); await h.said("Closing at the next price"); await h.said("Position closed", SLOW); await h.has("#table", "No positions"); await page.click("#list button:has-text('Orders')"); await h.has("#table", "No open orders")
+}
+
+async function main() {
+  const from = new Wallet(JSON.parse(fs.readFileSync(join(ROOT, ".local", "keys.json"))).deployer, rpc), need = utils.parseEther("0.002")
+  for (const x of Object.values(w)) if ((await x.getBalance()).lt(need.div(2))) await (await from.sendTransaction({ to: x.address, value: need })).wait()
+  const server = createServer((q, r) => { const p = decodeURIComponent(q.url.split("?")[0]), f = join(APP, normalize(p === "/" ? "/index.html" : p)); if (!fs.existsSync(f) || !fs.statSync(f).isFile()) { r.statusCode = 404; return r.end() } r.setHeader("content-type", TYPES[extname(f)] || "text/plain"); r.end(fs.readFileSync(f)) }).listen(PORT)
+  if (SHOTS) fs.mkdirSync(SHOTS, { recursive: true })
+  const browser = await chromium.launch(), only = process.argv[2]
+  try {
+    const run = (name, who, fn) => (!only || name.includes(only) ? person(browser, name, w[who], fn) : null)
+    await Promise.all(["lp1", "lp2", "lp3"].map((k) => run(`${k} deposits`, k, deposit)))
+    await Promise.all([run("hedger buys bonds and hedges them", "hedger", hedger), run("seller earns premium with a stop loss", "seller", seller)])
+  } finally { await browser.close(); server.close() }
+}
+main().catch((e) => { console.error(e); process.exit(1) })

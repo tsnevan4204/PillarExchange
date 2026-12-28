@@ -159,17 +159,22 @@ def export(res: dict, out: Path = OUT, steps_out: Path | None = None) -> tuple[d
         w = current_weights(p, last)
         v = p["values"][p["values"]["date"] == last].set_index("bond_id")
         terms = ref.set_index("bond")
+
+        def bond(b, weight, v=v, terms=terms):
+            return {"id": b, "weight": weight, "coupon": _f(terms.loc[b, "coupon"] * 100, 3),
+                    "maturity": str(terms.loc[b, "maturity"].date()), "size_m": _f(terms.loc[b, "offering_amt"] / 1000, 0),
+                    "price": _f(v.loc[b, "clean"], 3), "yield": _f(v.loc[b, "yield"] * 100, 3),
+                    "spread": _f(v.loc[b, "spread_bp"], 1), "duration": _f(v.loc[b, "mod_dur"], 2)}
+
         hist["issuers"].append({
             "ticker": iss.ticker, "name": iss.name, "group": iss.group, "rating": iss.rating,
             "t": [str(d.date()) for d in i.index],
             "price": [_f(x, 4) for x in i["level"]], "yield": [_f(x * 100, 4) for x in i["yield"]],
             "duration": [_f(x, 3) for x in i["duration"]], "spread": [_f(x, 2) for x in c["spread_bp"]],
             "mark": [_f(x, 4) for x in c["mark"]],
-            "bonds": [{"id": b, "weight": w[b], "coupon": _f(terms.loc[b, "coupon"] * 100, 3),
-                       "maturity": str(terms.loc[b, "maturity"].date()), "size_m": _f(terms.loc[b, "offering_amt"] / 1000, 0),
-                       "price": _f(v.loc[b, "clean"], 3), "yield": _f(v.loc[b, "yield"] * 100, 3),
-                       "spread": _f(v.loc[b, "spread_bp"], 1), "duration": _f(v.loc[b, "mod_dur"], 2)}
-                      for b in sorted(w, key=w.get, reverse=True)]})
+            "bonds": [bond(b, w[b]) for b in sorted(w, key=w.get, reverse=True)],
+            # still have a token and a feed, but matured out of the basket before launch
+            "left": [bond(b, 0) for b in sorted(p["tokens"].loc[last].dropna().index) if b not in w]})
     steps = []
     fut = days[days >= last]                       # step 0 is the last real day: the launch print
     for k, d in enumerate(fut):

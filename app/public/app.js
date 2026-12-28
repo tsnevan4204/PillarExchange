@@ -34,10 +34,10 @@ function chart(el, s, o) {
   let lo = Math.min(...y), hi = Math.max(...y); const m = (hi - lo) * 0.08 || 1; lo -= m; hi += m
   const X = (i) => pad.l + (W - pad.l - pad.r) * i / last, Y = (v) => pad.t + (H - pad.t - pad.b) * (1 - (v - lo) / (hi - lo))
   const label = (t) => typeof t === "string" ? new Date(t + "T12:00:00").toLocaleDateString("en-US", { month: "short", year: "numeric" }) : "Now"
-  const start = s.t.findIndex((t) => typeof t !== "string"), marks = W > 520 ? [0, 0.33, 0.66] : [0, 0.5]
+  const start = s.t.findIndex((t) => typeof t !== "string"), live = start === 0, marks = live ? [0] : W > 520 ? [0, 0.33, 0.66] : [0, 0.5]
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${o.name}: from ${o.f(y[0])} to ${o.f(y[last])}">
     ${[0, 1, 2, 3].map((k) => lo + m + (hi - lo - 2 * m) * k / 3).map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#E8DDCC"/><text x="${W - pad.r + 8}" y="${Y(v) + 4}">${o.f(v)}</text>`).join("")}
-    ${marks.map((f) => Math.round(f * last)).map((i, k) => `<text x="${X(i)}" y="${H - 6}" text-anchor="${k ? "middle" : "start"}">${label(s.t[i])}</text>`).join("")}
+    ${marks.map((f) => Math.round(f * last)).map((i, k) => `<text x="${X(i)}" y="${H - 6}" text-anchor="${k ? "middle" : "start"}">${live ? day(s.t[i]) : label(s.t[i])}</text>`).join("")}
     <text x="${X(last)}" y="${H - 6}" text-anchor="end">Now</text>
     ${start > 0 ? `<line x1="${X(start - 1)}" x2="${X(start - 1)}" y1="${pad.t}" y2="${H - pad.b}" stroke="#171717" stroke-dasharray="2 4"/><text x="${X(start - 1) - 6}" y="${pad.t + 4}" text-anchor="end">Launch</text>` : ""}
     <path d="${y.map((v, i) => (i ? "L" : "M") + X(i).toFixed(1) + " " + Y(v).toFixed(1)).join("")}" fill="none" stroke="#171717" stroke-width="1.6" stroke-linejoin="round"/>
@@ -80,12 +80,20 @@ function clock() {
   text("#next", left > 90 ? `Next price in ${Math.round(left / 60)} min` : left > 0 ? `Next price in ${left}s` : "Next price due")
 }
 function route() {
-  const [, page = "bonds", t] = location.hash.split("?")[0].split("/")
+  const [, page = "bonds", t, sub] = location.hash.split("?")[0].split("/")
   document.onclick = null; view = {}
   if (!Chain.s) return frame()
-  const x = Chain.s.issuers[t]
-  if (page === "trade") tradePage(x ? t : "ORCL"); else if (page === "pool") poolPage(); else if (page === "owner") ownerPage(); else if (x) basketPage(t); else bondsPage()
-  document.title = (page === "trade" ? `${x ? t : "ORCL"} protection · ` : page === "pool" ? "Pool · " : page === "owner" ? "Owner · " : x ? `${x.name} bonds · ` : "") + "Pillar"
+  const s = Chain.s, x = s.issuers[t], bond = x && s.bonds[sub]?.t === t && s.bonds[sub], feed = s.feeds[t]
+  let title = ""
+  if (page === "trade") { tradePage(x ? t : "ORCL"); title = `${x ? t : "ORCL"} protection` }
+  else if (page === "pool") { poolPage(); title = "Pool" }
+  else if (page === "owner") { ownerPage(); title = "Owner" }
+  else if (page === "portfolio") { portfolioPage(); title = "Portfolio" }
+  else if (page === "feeds") { if (feed) feedPage(t); else feedsPage(); title = feed ? t : "Feeds" }
+  else if (bond) { bondPage(sub); title = bondName(bond) }
+  else if (x) { basketPage(t); title = `${x.name} bonds` }
+  else bondsPage()
+  document.title = (title ? title + " · " : "") + "Pillar"
   frame(); view.live?.(); view.draw?.(); window.scrollTo(0, 0)
 }
 
@@ -97,13 +105,16 @@ function bondsPage() {
     <div id="mine"></div></div>
   <div class="box scroll"><table>
     <thead><tr><th>Company</th><th>Price</th><th>Last change</th><th>Yield</th><th class="hide">Duration</th><th class="hide">Credit spread</th><th>You hold</th><th><span class="muted">&nbsp;</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="sec"><h2>Single bonds</h2><div class="box scroll"><table>
+    <thead><tr><th>Bond</th><th>Coupon</th><th>Matures</th><th>Price</th><th>You hold</th></tr></thead><tbody id="singles"></tbody></table></div></div>
   <div class="sec three">
     <div><h3>Backed bond for bond</h3><p>Every basket page lists the bonds held for its token. Each is a separate token you can check onchain. On this testnet they are mock bonds.</p></div>
-    <div><h3>You trade at the next price</h3><p>Orders wait for the next published price, so nobody can trade on a price they already know is out of date.</p></div>
+    <div><h3>Baskets trade at the next price</h3><p>Orders wait for the next published price, so nobody can trade on a price they already know is out of date.</p></div>
     <div><h3>Credit risk is yours</h3><p>If a company can't pay, its bonds lose value and so does the basket. You can <a href="#/trade">buy protection</a> against that.</p></div>
   </div>`
   view.live = () => {
     const s = Chain.s, list = Object.values(s.issuers), mine = list.reduce((v, x) => v + x.held * x.token, 0)
+    put("#singles", Object.values(s.bonds).map((b) => `<tr><td><a class="u" href="#/bonds/${b.t}/${b.id}"><b>${bondName(b)}</b></a></td><td class="num">${fmt(b.terms.coupon)}%</td><td>${day(b.terms.maturity)}</td><td class="num">${fmt(b.price)}</td><td class="num">${b.held ? usd(b.held * b.price) : "–"}</td></tr>`).join(""))
     put("#rows", list.map((x) => `<tr><td><a href="#/bonds/${x.t}"><b>${x.name}</b></a> <span class="muted">p${x.t}</span></td><td class="num"><b>${fmt(x.price)}</b></td><td class="num ${cls(x.day)}">${sgn(x.day)}</td>
       <td class="num">${fmt(x.yield)}%</td><td class="num hide">${fmt(x.duration, 1)} yrs</td><td class="num hide">${fmt(x.spread, 0)} bp</td><td class="num">${x.held ? usd(x.held * x.token) : "–"}</td><td><a class="btn small" href="#/bonds/${x.t}" aria-label="View ${x.name}">View</a></td></tr>`).join(""))
     put("#mine", mine ? `<span class="lbl">Your baskets</span><b class="price" style="font-size:28px">${usd(mine)}</b>` : "")
@@ -159,7 +170,7 @@ function basketPage(t) {
     text("#p", fmt(x.price)); put("#ch1", `<span class="${cls(x.day)}">${sgn(x.day)}</span>`)
     put("#stats", [["Yield", fmt(x.yield) + "%"], ["Credit spread, 5 years", fmt(x.spread, 0) + " bp"], ["Duration", fmt(x.duration, 1) + " yrs"], ["In the basket", usd(x.reserves, 0)]].map(([a, b]) => `<div><span class="lbl">${a}</span><b class="num">${b}</b></div>`).join(""))
     text("#backing", x.supply > 0 ? `${fmt(x.supply)} p${t} issued · ${usd(x.reserves)} in bonds` : "None issued yet")
-    put("#bonds", x.bonds.sort((a, b) => b.weight - a.weight).map((b) => `<tr><td><b>${b.terms ? `${x.name} ${fmt(b.terms.coupon, 2)}% ${b.terms.maturity.slice(0, 4)}` : b.id}</b>${Chain.d.explorer ? ` <a class="u muted sm" href="${Chain.d.explorer}/address/${b.address}" target="_blank" rel="noopener">m${b.id}</a>` : ` <span class="muted sm">m${b.id}</span>`}</td>
+    put("#bonds", x.bonds.sort((a, b) => b.weight - a.weight).map((b) => `<tr><td><a class="u" href="#/bonds/${t}/${b.id}"><b>${bondName(s.bonds[b.id])}</b></a></td>
       <td class="num">${fmt((x.reserves ? b.value / x.reserves : b.weight) * 100, 1)}%</td><td class="num">${b.units ? fmt(b.units * 100, 0) : "–"}</td><td class="num">${b.value ? usd(b.value) : "–"}</td><td class="hide">${b.terms ? day(b.terms.maturity) : "–"}</td></tr>`).join(""))
     text("#havel", buy ? "Your cash" : "You hold"); text("#max", !Chain.me ? "–" : buy ? usd(s.usdc) : `${fmt(x.held)} p${t}`)
     const mine = s.basketOrders.filter((o) => o.t === t && o.state === 1)
@@ -173,6 +184,195 @@ function basketPage(t) {
   side()
 }
 
+// ------------------------------------------------------------------ one bond
+const bondName = (b) => `${Chain.s.issuers[b.t].name} ${fmt(b.terms.coupon, 2)}% ${b.terms.maturity.slice(0, 4)}`
+function bondPage(id) {
+  let buy = true, hist = null, round = 0
+  const b_ = () => Chain.s.bonds[id], b0 = b_(), x0 = Chain.s.issuers[b0.t], cost = 0.001, link = (a) => Chain.d.explorer ? `<a class="u" href="${Chain.d.explorer}/address/${a}" target="_blank" rel="noopener">${a.slice(0, 6)}…${a.slice(-4)}</a>` : `${a.slice(0, 6)}…${a.slice(-4)}`
+  $("#app").innerHTML = `<a class="back" href="#/bonds/${b0.t}">${x0.name} bonds</a>
+  <div class="split"><div>
+    <div class="top" style="margin-bottom:16px"><div><h1>${bondName(b0)}</h1><p class="muted">A mock bond, at a simulated price. Coupons are added to the price instead of being paid out.</p></div><div><span class="price num" id="p"></span></div></div>
+    <div class="box pad"><h3>Price per $100, since launch</h3><div class="chart" id="chart"></div></div>
+    <div class="stats plain sec"><div><span class="lbl">Coupon</span><b class="num">${fmt(b0.terms.coupon)}%</b></div><div><span class="lbl">Matures</span><b>${day(b0.terms.maturity)}</b></div><div><span class="lbl">Yield at launch</span><b class="num">${fmt(b0.terms.yield)}%</b></div><div><span class="lbl">Issue size</span><b class="num">$${fmt(b0.terms.size_m / 1000, 1)}bn</b></div><div><span class="lbl">Token</span><b class="num">${link(b0.address)}</b></div></div>
+    <p class="note">One company, one maturity. A <a href="#/bonds/${b0.t}">basket</a> spreads your money over all of ${x0.name}'s bonds here.</p>
+  </div>
+  <aside><div class="box pad"><div class="tabs wide" id="side" role="group" aria-label="Order type"><button data-v="1" aria-pressed="true">Buy</button><button data-v="" aria-pressed="false">Sell</button></div>
+    <label class="field"><span class="lbl" id="amtl"></span><span><input id="amt" inputmode="decimal" autocomplete="off" value="1,000"><em id="unit"></em></span></label>
+    <div class="kv"><span id="havel"></span><button id="max" class="num" style="text-decoration:underline;text-underline-offset:3px"></button></div>
+    <div class="kv"><span>You receive about</span><b class="num" id="out"></b></div><div class="kv"><span>Dealer's spread</span><span class="num" id="cost"></span></div><div class="kv"><span>Fills</span><span>Now, at the last price</span></div>
+    <button class="btn main" id="go"></button><p class="err" id="err" role="alert"></p></div>
+    <p class="note">A test dealer takes the other side. In the full version, orders would go to bond trading venues.</p></aside></div>`
+  const amt = $("#amt")
+  const calc = () => {
+    const b = b_(), a = parse(amt), me = Chain.me, face = b.held * 100
+    text("#out", buy ? `$${fmt(a / (b.price * (1 + cost)) * 100)} face` : usd(a / 100 * b.price * (1 - cost))); text("#cost", usd((buy ? a : a / 100 * b.price) * cost))
+    const err = !me || !a ? "" : a > (buy ? Chain.s.usdc : face) + 1e-6 ? (buy ? "You don't have enough test USDC." : "You don't hold that much of this bond.") : ""
+    text("#err", err); if (!$("#go").dataset.busy) { $("#go").disabled = !!err || !a; text("#go", !me ? "Connect to trade" : buy ? "Buy this bond" : "Sell this bond") }
+  }
+  $("#side").onclick = (e) => { const q = e.target.closest("button"); if (!q) return; buy = !!q.dataset.v; $$("#side button").forEach((z) => z.setAttribute("aria-pressed", z === q)); amt.value = buy ? "1,000" : String(Math.floor(b_().held * 1e4) / 100); view.live() }
+  amt.oninput = calc
+  $("#max").onclick = () => { const v = buy ? Chain.s.usdc : b_().held * 100; if (v) { amt.value = String(Math.floor(v * 100) / 100); calc() } }
+  $("#go").onclick = async (e) => {
+    if (!Chain.me) { try { await connect() } catch (z) { toast(explain(z), true) } frame(); return view.live() }
+    const a = parse(amt), b = b_(); await act(e.target, () => buy ? Chain.buyBond(id, a) : Chain.sellBond(id, Math.abs(a - b.held * 100) < 0.011 ? b.heldRaw : raw(a / 100, 18)), buy ? "Bond bought" : "Bond sold")
+  }
+  view.draw = () => feedChart(hist, 280)
+  view.live = () => {
+    const b = b_(), s = Chain.s
+    text("#p", fmt(b.price)); text("#amtl", buy ? "You pay" : "Face value to sell"); text("#unit", buy ? "USDC" : "USD"); text("#havel", buy ? "Your cash" : "You hold"); text("#max", !Chain.me ? "–" : buy ? usd(s.usdc) : `$${fmt(b.held * 100)} face`)
+    calc()
+    if (b.feed.round !== round) { round = b.feed.round; Chain.feedHistory("BOND." + id).then((h) => { hist = h; if ($("#chart")) feedChart(hist, 280) }).catch(() => { round = 0 }) }
+  }
+}
+function feedChart(hist, h, f = (v) => fmt(v, 2)) {
+  const el = $("#chart"); if (!el) return
+  if (!hist || hist.y.length < 2) { el.innerHTML = `<p class="empty">${hist ? "The chart starts with the second price." : "Loading"}</p>`; return }
+  chart(el, hist, { name: "Published values", f, h })
+}
+
+// ------------------------------------------------------------------ feeds
+const KINDS = { PRICE: ["Basket price", "", 2], YIELD: ["Basket yield", "%", 2], DURATION: ["Basket duration", " yrs", 2], SPREAD: ["Credit spread, 5 years", " bp", 1], MARK: ["Protection price", "", 3] }
+const feedInfo = (name) => { const b = name.startsWith("BOND.") && Chain.s.bonds[name.slice(5)], [label, unit, d] = b ? [bondName(b), "", 2] : KINDS[name.split(".").at(-1)], t = b ? b.t : name.split(".")[1]; return { t, label, unit, d, isBond: !!b, show: (v) => fmt(v, d) + unit } }
+const STATUS = ["Traded", "Estimated, no trades", "Halted"]
+function feedsPage() {
+  $("#app").innerHTML = `<h1>Price feeds</h1><p class="lead">Every price in this app is published onchain. Other contracts can read these feeds the way they read a Chainlink feed.</p>
+    ${Object.values(Chain.s.issuers).map((x) => `<div class="sec"><h2>${x.name}</h2><div class="box scroll"><table class="fixed"><thead><tr><th>Feed</th><th>Value</th><th class="hide">Last print</th><th>Updated</th><th class="hide">Name onchain</th></tr></thead><tbody id="f${x.t}"></tbody></table></div></div>`).join("")}
+    <div class="sec three"><div><h3>How the numbers are made</h3><p>Bond trades are filtered and averaged by size. Yields and spreads come from those prices and the Treasury curve. On this testnet the trades are simulated.</p></div><div><h3>What "last print" means</h3><p>It shows whether any of the bonds traded for the latest price, or whether the value was carried or modelled.</p></div><div><h3>Large moves</h3><p>A feed refuses a move beyond its limit until a second key approves it.</p></div></div>`
+  view.live = () => {
+    const s = Chain.s
+    for (const t in s.issuers) put("#f" + t, Object.values(s.feeds).filter((f) => feedInfo(f.name).t === t).map((f) => { const i = feedInfo(f.name); return `<tr><td><a class="u" href="#/feeds/${f.name}"><b>${i.label}</b></a></td><td class="num">${i.show(f.value)}</td><td class="hide">${STATUS[f.status]}</td><td class="num">${day(f.updated)}</td><td class="hide muted">${f.name}</td></tr>` }).join(""))
+  }
+}
+function feedPage(name) {
+  let hist = null, round = 0
+  const i = feedInfo(name), f0 = Chain.s.feeds[name], f_ = () => Chain.s.feeds[name]
+  const code = `(, int256 answer, , uint256 updatedAt, ) =\n    AggregatorV3Interface(${f0.address})\n        .latestRoundData();\n// answer has 8 decimals`
+  $("#app").innerHTML = `<a class="back" href="#/feeds">All feeds</a>
+  <div class="top"><div><h1>${Chain.s.issuers[i.t].name}: ${i.isBond ? i.label.replace(Chain.s.issuers[i.t].name + " ", "") + " bond" : i.label.toLowerCase()}</h1><p class="muted">${name}</p></div><span class="price num" id="p"></span></div>
+  <div class="box pad"><h3>Published values</h3><div class="chart" id="chart"></div></div>
+  <div class="stats plain sec" id="stats"></div>
+  <div class="sec two"><div><h2>Read it from a contract</h2><pre class="box pad" tabindex="0"><code>${code}</code></pre><p style="margin-top:10px">${Chain.d.explorer ? `<a href="${Chain.d.explorer}/address/${f0.address}" target="_blank" rel="noopener">See the contract on Snowtrace</a>` : `Contract ${f0.address}`}</p></div>
+    <div><h2>Latest prints</h2><div class="box scroll"><table><thead><tr><th>Published</th><th>Value</th></tr></thead><tbody id="rows"></tbody></table></div></div></div>`
+  const paint = () => { feedChart(hist, 280, (v) => fmt(v, i.d)); if (hist) put("#rows", hist.t.map((t, k) => `<tr><td>${day(t)}</td><td class="num">${i.show(hist.y[k])}</td></tr>`).reverse().slice(0, 8).join("")) }
+  view.draw = paint
+  view.live = () => {
+    const f = f_(); text("#p", i.show(f.value))
+    put("#stats", [["Updated", day(f.updated)], ["Last print", STATUS[f.status]], ["Bonds that traded", f.inputs], ["Prints so far", f.round]].map(([a, b]) => `<div><span class="lbl">${a}</span><b class="num">${b}</b></div>`).join(""))
+    if (f.round !== round) { round = f.round; Chain.feedHistory(name).then((h) => { hist = h; if ($("#rows")) paint() }).catch(() => { round = 0 }) }
+  }
+}
+
+// ------------------------------------------------------------------ portfolio
+/** What each company's credit spread does to this account: bonds lose when it rises, bought protection gains. */
+function creditRisk(s) {
+  return Object.values(s.issuers).map((x) => {
+    const single = Object.values(s.bonds).filter((b) => b.t === x.t && b.held), basket = x.held * x.token
+    const bonds = basket + single.reduce((v, b) => v + b.held * b.price, 0), lose = basket * x.duration / 100 + single.reduce((v, b) => v + b.held * b.price * b.terms.duration / 100, 0)
+    const units = s.positions.filter((p) => p.t === x.t).reduce((v, p) => v + (p.isLong ? p.size : -p.size), 0)
+    return { x, bonds, lose, units, gain: units * x.rpv01, net: units * x.rpv01 - lose }
+  })
+}
+function portfolioPage() {
+  $("#app").innerHTML = `<div class="top"><div><h1>Portfolio</h1></div><div><span class="lbl">Total</span><span class="price num" id="total">–</span></div></div>
+    <div id="gate"></div><div class="stats" id="stats"></div>
+    <div class="sec"><h2>If credit spreads rise 100 bp</h2><div class="box scroll"><table><thead><tr><th>Company</th><th>Your bonds</th><th>Bonds lose</th><th>Protection</th><th>Together</th><th><span>&nbsp;</span></th></tr></thead><tbody id="risk"></tbody></table></div>
+      <p class="note">An estimate from each bond's duration. It leaves out interest rates, premium and fees, and the hedge won't match exactly.</p></div>
+    <div class="sec"><h2>Bonds and pool</h2><div class="box scroll"><table><thead><tr><th>Holding</th><th>Amount</th><th>Price</th><th>Value</th></tr></thead><tbody id="hold"></tbody></table></div></div>
+    <div class="sec"><h2>Protection</h2><div id="account"></div></div>`
+  const account = accountTables("#account")
+  view.live = () => {
+    const s = Chain.s, me = Chain.me
+    put("#gate", me ? "" : `<div class="alert row"><span>Connect a wallet to see what you hold.</span></div>`)
+    const risk = creditRisk(s), bonds = risk.reduce((v, r) => v + r.bonds, 0), prot = s.positions.reduce((v, p) => v + Math.max(0, p.equity), 0), pool = (s.lp || 0) * s.pool.price
+    const wait = s.orders.reduce((v, o) => v + (o.type === "position" && o.isOpen ? n(o.collateral, 6) : o.type === "liquidity" ? (o.isAdding ? n(o.raw, 6) : n(o.raw) * s.pool.price) : 0), 0) + s.basketOrders.filter((o) => o.state === 1).reduce((v, o) => v + (o.isBuy ? o.amount : o.amount * s.issuers[o.t].token), 0)
+    text("#total", me ? usd(s.usdc + bonds + prot + pool + wait) : "–")
+    put("#stats", [["Cash", s.usdc], ["Bonds", bonds], ["Protection", prot], ["Pool", pool], ...(wait ? [["In open orders", wait]] : [])].map(([a, b]) => `<div><span class="lbl">${a}</span><b class="num">${me ? usd(b) : "–"}</b></div>`).join(""))
+    put("#risk", risk.map((r) => { const need = Math.round((r.lose - r.gain) / r.x.rpv01 * 100); return `<tr><td><b>${r.x.name}</b></td><td class="num">${r.bonds ? usd(r.bonds) : "–"}</td><td class="num">${r.lose ? `<span class="down">${gain(-r.lose)}</span>` : "–"}</td><td class="num">${r.units ? `<span class="${cls(r.gain)}">${gain(r.gain)}</span>` : "–"}</td><td class="num">${r.bonds || r.units ? `<b class="${cls(r.net)}">${gain(r.net)}</b>` : "–"}</td>
+      <td>${need > 100 && r.net < -r.lose * 0.05 && r.lose ? `<a class="btn small" href="#/trade/${r.x.t}?size=${need}">Hedge</a>` : ""}</td></tr>` }).join(""))
+    const hold = [...Object.values(s.issuers).filter((x) => x.held).map((x) => [`#/bonds/${x.t}`, `${x.name} basket`, `${fmt(x.held)} p${x.t}`, usd(x.token, 2), x.held * x.token]),
+      ...Object.values(s.bonds).filter((b) => b.held).map((b) => [`#/bonds/${b.t}/${b.id}`, bondName(b), `$${fmt(b.held * 100)} face`, fmt(b.price), b.held * b.price]), ...(s.lp ? [["#/pool", "Liquidity pool", `${fmt(s.lp)} PLP`, usd(s.pool.price, 4), pool]] : [])]
+    put("#hold", hold.map(([h, a, b, c, v]) => `<tr><td><a class="u" href="${h}"><b>${a}</b></a></td><td class="num">${b}</td><td class="num">${c}</td><td class="num">${usd(v)}</td></tr>`).join("") || `<tr><td colspan="4" class="empty" style="text-align:center">Nothing yet</td></tr>`)
+    account.live()
+  }
+}
+
+// ------------------------------------------------------------------ positions, orders and activity
+/** Where a position is liquidated: its equity falls to the maintenance margin. */
+function liquidation(p) {
+  const mm = Chain.s.issuers[p.t].mm[p.isLong], c = p.collateral + p.premium
+  return p.isLong ? (p.size * p.entry - c) / (p.size * (1 - mm)) : (c + p.size * p.entry) / (p.size * (1 + mm))
+}
+function accountTables(at) {
+  let tab = "pos", acts = null, managed = null, loaded = null
+  const key = (p) => p.t + p.isLong
+  $(at).innerHTML = `${tabs("list", [["pos", "Positions"], ["ord", "Orders"], ["act", "Activity"]], tab, "Your account")}<div class="box scroll" id="table" style="margin-top:12px"></div><div id="manage"></div>`
+  const positions = () => {
+    const list = Chain.s.positions
+    if (!list.length) return `<p class="empty">No positions</p>`
+    return `<table><thead><tr><th>Market</th><th>Side</th><th>Protected</th><th>Entry / now</th><th>Profit or loss</th><th>Premium</th><th class="hide">Margin</th><th>Value</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((p, i) => {
+      const x = Chain.s.issuers[p.t], wait = Chain.s.orders.some((o) => o.t === p.t && o.isLong === p.isLong && o.type === "position" && !o.isOpen && o.isMarket)
+      const b = !p.size ? ["take", "Withdraw"] : x.state === "Settled" ? ["collect", "Collect payout"] : x.state === "Halted" ? null : ["close", wait ? "Closing" : "Close"]
+      return `<tr><td><b>${x.name}</b></td><td>${TERMS[p.isLong].side}</td><td class="num">${usd(p.size * 100, 0)}</td><td class="num">${p.size ? `${fmt(p.entry)} / ${fmt(p.mark)}` : "–"}</td><td class="num"><b class="${cls(p.pnl)}">${gain(p.pnl)}</b></td>
+        <td class="num ${cls(p.premium)}">${gain(p.premium)}</td><td class="num hide">${usd(p.collateral)}</td><td class="num">${usd(Math.max(0, p.equity))}</td><td>${b?.[0] === "close" ? `<button class="btn small" data-m="${i}" aria-expanded="${managed === key(p)}">Manage</button> ` : ""}${b ? `<button class="btn small" data-i="${i}" data-a="${b[0]}" ${wait ? "disabled" : ""}>${b[1]}</button>` : ""}</td></tr>` }).join("")}</tbody></table>`
+  }
+  const orders = () => {
+    const list = Chain.s.orders, s = Chain.s
+    if (!list.length) return `<p class="empty">No open orders</p>`
+    return `<table><thead><tr><th>Order</th><th>Amount</th><th>Limit price</th><th>Status</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((o, i) => `<tr><td><b>${o.type === "position" ? `${o.isOpen ? (o.isLong ? "Buy" : "Sell") : o.isMarket ? "Close" : o.isTrigger ? "Stop loss," : "Take profit,"} ${s.issuers[o.t].name} protection` : o.type === "liquidity" ? (o.isAdding ? "Pool deposit" : "Pool withdrawal") : "Withdraw margin"}</b></td>
+      <td class="num">${o.type === "position" ? usd(n(o.size) * 100, 0) : o.type === "liquidity" && !o.isAdding ? fmt(n(o.raw)) + " PLP" : usd(n(o.raw, 6))}</td><td class="num">${o.type === "position" && !o.isMarket ? fmt(n(o.price), 3) : "–"}</td><td>${o.why || ""}</td>
+      <td><button class="btn small" data-o="${i}" ${s.time < o.placedAt + 300 ? `disabled title="Orders can be cancelled five minutes after they are placed"` : ""}>Cancel</button></td></tr>`).join("")}</tbody></table>`
+  }
+  const activity = () => {
+    if (!Chain.me) return `<p class="empty">Connect to see your trades</p>`
+    if (!acts) return `<p class="empty">Loading</p>`
+    if (!acts.length) return `<p class="empty">No recent trades</p>`
+    const what = { OpenPosition: "Opened", ClosePosition: "Closed", Liquidate: "Liquidated", SettlePosition: "Paid out" }
+    return `<table><thead><tr><th>Trade</th><th>Amount</th><th>Price</th><th>Profit or loss</th><th>Premium</th><th>Fee</th></tr></thead><tbody>${acts.map((a) => `<tr><td><b>${what[a.kind]}</b> ${Chain.s.issuers[a.t].name}, ${TERMS[a.isLong].side.toLowerCase()}</td><td class="num">${usd(a.size * 100, 0)}</td><td class="num">${Chain.d.explorer ? `<a class="u" href="${Chain.d.explorer}/tx/${a.tx}" target="_blank" rel="noopener">${fmt(a.price, 3)}</a>` : fmt(a.price, 3)}</td>
+      <td class="num ${cls(a.pnl)}">${a.kind === "OpenPosition" ? "–" : gain(a.pnl)}</td><td class="num ${cls(a.premium)}">${gain(a.premium)}</td><td class="num">${usd(a.fee)}</td></tr>`).join("")}</tbody></table>`
+  }
+  const manage = () => {
+    const p = tab === "pos" && Chain.s.positions.find((q) => key(q) === managed && q.size), x = p && Chain.s.issuers[p.t]
+    if (!p || x.state !== "Open") { managed = null; return put("#manage", "") }
+    const up = p.isLong ? 1 : -1, k = managed
+    if ($("#manage").dataset.k !== k || !$("#manage").firstChild) {
+      $("#manage").dataset.k = k
+      put("#manage", `<div class="box pad" style="margin-top:12px"><div class="row" style="margin-bottom:14px"><h2 style="margin:0">${x.name}, ${TERMS[p.isLong].side.toLowerCase()}</h2><button class="btn small" id="mdone">Done</button></div><div class="three">
+        <div><h3>Close part of it</h3><label class="field"><span class="lbl">Amount to close</span><span><input id="mpart" inputmode="decimal" autocomplete="off" value="${fmt(Math.round(p.size * 50), 0)}"><em>USD</em></span></label><button class="btn" id="mclose">Close this amount</button><p class="note" id="mopen"></p></div>
+        <div><h3>Margin</h3><label class="field"><span class="lbl">Amount</span><span><input id="mamt" inputmode="decimal" autocomplete="off" value="500"><em>USDC</em></span></label><button class="btn" id="madd">Add</button> <button class="btn" id="mtake">Withdraw</button><p class="note" id="mfree"></p></div>
+        <div><h3>Take profit and stop loss</h3><div class="pair"><label class="field"><span class="lbl">Take profit at</span><span><input id="mtp" inputmode="decimal" autocomplete="off" value="${fmt(Math.max(1, x.spread * (1 + 0.5 * up)), 0)}"><em>bp</em></span></label>
+          <label class="field"><span class="lbl">Stop loss at</span><span><input id="msl" inputmode="decimal" autocomplete="off" value="${fmt(Math.max(1, x.spread * (1 - 0.25 * up)), 0)}"><em>bp</em></span></label></div><button class="btn" id="mset">Set both</button><p class="note" id="mexit"></p></div></div></div>`)
+      const now = () => Chain.s.positions.find((q) => key(q) === k), on = (id, fn, ok) => { $(id).onclick = (e) => { const bad = fn(true); if (bad) return toast(bad, true); act(e.target, () => fn(), ok) } }
+      $("#mdone").onclick = () => { managed = null; live() }
+      on("#mclose", (check) => { const u = Math.round(parse($("#mpart"))) / 100, q = now(); if (check) return !u ? "Enter an amount to close." : u > q.size + 1e-9 ? "The position is smaller than that." : ""; return Chain.close(q, Math.abs(u - q.size) < 0.006 ? 0 : u) }, "Closing at the next price")
+      on("#madd", (check) => { const a = parse($("#mamt")); if (check) return !a ? "Enter an amount." : a > Chain.s.usdc ? "You don't have enough test USDC." : ""; return Chain.addMargin(now(), a) }, "Margin added")
+      on("#mtake", (check) => { const a = parse($("#mamt")); if (check) return !a ? "Enter an amount." : a > free(now()) ? `You can withdraw up to ${usd(free(now()))}.` : ""; return Chain.withdrawMargin(now(), a) }, "Withdrawal placed. It is paid at the next price.")
+      on("#mset", (check) => {
+        const y = Chain.s.issuers[p.t], tp = parse($("#mtp")), sl = parse($("#msl"))
+        if (check) return !tp || !sl ? "Enter both spreads." : (tp - y.spread) * up <= 0 ? `Take profit must be ${up > 0 ? "above" : "below"} the current spread, ${fmt(y.spread, 0)} bp.` : (sl - y.spread) * up >= 0 ? `Stop loss must be ${up > 0 ? "below" : "above"} the current spread, ${fmt(y.spread, 0)} bp.` : ""
+        return Chain.exits(now(), toPrice(y, tp), toPrice(y, sl))
+      }, "Take profit and stop loss set")
+    }
+    const sp = toSpread(x, liquidation(p)), exits = Chain.s.orders.filter((o) => o.t === p.t && o.isLong === p.isLong && o.type === "position" && !o.isOpen && !o.isMarket)
+    text("#mopen", `${usd(p.size * 100, 0)} open. Profit on the part you close goes to your wallet.`)
+    text("#mfree", `You can withdraw up to ${usd(free(p))}. ${p.isLong && sp <= 0 ? "A lower spread alone wouldn't liquidate it, but unpaid premium could." : `Liquidated near ${fmt(sp, 0)} bp.`}`)
+    text("#mexit", exits.length ? "Already set. Cancel the old ones under Orders before you set new ones." : "Each closes the whole position at the first price past its level, which can be worse than the level. They last 29 days.")
+    if (!$("#mset").dataset.busy) $("#mset").disabled = !!exits.length
+  }
+  const free = (p) => Math.max(0, Math.floor(Math.min(p.collateral + Math.min(0, p.premium), p.equity - p.size * p.mark * Chain.s.issuers[p.t].im[p.isLong] * 1.02) * 100) / 100)
+  const live = () => {
+    const s = Chain.s
+    put("#table", tab === "pos" ? positions() : tab === "ord" ? orders() : activity())
+    const pos = [...s.positions], ords = [...s.orders]
+    $$("#table [data-a]").forEach((b) => b.onclick = () => { const p = pos[b.dataset.i]; act(b, () => b.dataset.a === "close" ? Chain.close(p) : b.dataset.a === "collect" ? Chain.collect(p) : Chain.takeMargin(p), b.dataset.a === "close" ? "Closing at the next price" : b.dataset.a === "collect" ? "Payout sent to your wallet" : "Margin returned") })
+    $$("#table [data-m]").forEach((b) => b.onclick = () => { const k = key(pos[b.dataset.m]); managed = managed === k ? null : k; live() })
+    $$("#table [data-o]").forEach((b) => b.onclick = () => act(b, () => Chain.cancel(ords[b.dataset.o]), "Order cancelled"))
+    manage()
+    if (tab === "act" && Chain.me && loaded !== s.block) { loaded = s.block; Chain.activity().then((a) => { acts = a; if (tab === "act" && $("#table")) put("#table", activity()) }).catch(() => {}) }
+  }
+  onTabs("list", (v) => { tab = v; live() })
+  return { live }
+}
+
 // ------------------------------------------------------------------ trade
 const TERMS = { true: { lev: 8, verb: "Buy protection", side: "Buying protection" }, false: { lev: 4, verb: "Sell protection", side: "Selling protection" } }
 function capacity(x, isLong) { // dollars of protection this market can still take on one side; mirrors Market._worstLoss
@@ -184,7 +384,7 @@ const toSpread = (x, price) => x.spread + (price - x.mark) / x.rpv01 * 100, toPr
 const stateNote = { Halted: "Trading is halted while a possible default is checked. Positions, margin and pool deposits are frozen until it is resolved.", Settled: "This company has defaulted. Positions are paid at the settlement price, and the market is closed." }
 
 function tradePage(t) {
-  let isLong = true, limit = false, lev = 4, span = "365", tab = "pos", acts = null
+  let isLong = true, limit = false, lev = 4, span = "365"
   const size = Number(location.hash.match(/\?size=(\d{1,9})$/)?.[1]) || 10000
   $("#app").innerHTML = `
   <div class="top"><div><h1 id="title"></h1><p class="lead" style="margin-top:6px">Protection against default, over a rolling 5 years. Buyers pay a yearly premium and gain when the credit spread rises. Sellers earn the premium and take the loss.</p></div>
@@ -209,7 +409,8 @@ function tradePage(t) {
     <div class="kv" id="limkv" hidden><span>Limit as a price</span><span class="num" id="limp"></span></div>
     <button class="btn main" id="go"></button><p class="err" id="err" role="alert"></p>
   </aside></div>
-  <div class="sec">${tabs("list", [["pos", "Positions"], ["ord", "Orders"], ["act", "Activity"]], tab, "Your account")}<div class="box scroll" id="table" style="margin-top:12px"></div></div>`
+  <div class="sec" id="account"></div>`
+  const account = accountTables("#account")
   $$("[data-t]").forEach((b) => b.onclick = () => { location.hash = "#/trade/" + b.dataset.t })
   const x_ = () => Chain.s.issuers[t], amt = $("#size"), lim = $("#lim")
   const quote = () => {
@@ -236,7 +437,7 @@ function tradePage(t) {
   const setSide = (v) => { isLong = v; $("#lev").max = TERMS[v].lev; lev = Math.min(lev, TERMS[v].lev); $("#lev").value = lev; calc() }
   $("#side").onclick = (e) => { const b = e.target.closest("button"); if (!b) return; $$("#side button").forEach((q) => q.setAttribute("aria-pressed", q === b)); setSide(!!b.dataset.v) }
   onTabs("kind", (v) => { limit = !!v; $("#limbox").hidden = $("#limkv").hidden = !limit; if (limit && !lim.value) lim.value = fmt(x_().spread + (isLong ? -5 : 5), 0); calc() })
-  onTabs("span", (v) => { span = v; view.draw() }); onTabs("list", (v) => { tab = v; view.live() })
+  onTabs("span", (v) => { span = v; view.draw() });
   amt.oninput = lim.oninput = calc; $("#lev").oninput = (e) => { lev = Number(e.target.value); calc() }
   $("#go").onclick = async (e) => {
     if (!Chain.me) { try { await connect() } catch (z) { toast(explain(z), true) } frame(); return view.live() }
@@ -245,30 +446,6 @@ function tradePage(t) {
   }
   view.draw = () => chart($("#chart"), since(x_().series.spread, Number(span)), { name: "Credit spread", f: (v) => fmt(v, 0), unit: " bp", h: 300 })
 
-  const positions = () => {
-    const list = Chain.s.positions
-    if (!list.length) return `<p class="empty">No positions</p>`
-    return `<table><thead><tr><th>Market</th><th>Side</th><th>Protected</th><th>Entry / now</th><th>Profit or loss</th><th>Premium</th><th class="hide">Margin</th><th>Value</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((p, i) => {
-      const x = Chain.s.issuers[p.t], wait = Chain.s.orders.some((o) => o.t === p.t && o.isLong === p.isLong && o.type === "position" && !o.isOpen)
-      const b = !p.size ? ["take", "Withdraw"] : x.state === "Settled" ? ["collect", "Collect payout"] : x.state === "Halted" ? null : ["close", wait ? "Closing" : "Close"]
-      return `<tr><td><b>${x.name}</b></td><td>${TERMS[p.isLong].side}</td><td class="num">${usd(p.size * 100, 0)}</td><td class="num">${p.size ? `${fmt(p.entry)} / ${fmt(p.mark)}` : "–"}</td><td class="num"><b class="${cls(p.pnl)}">${gain(p.pnl)}</b></td>
-        <td class="num ${cls(p.premium)}">${gain(p.premium)}</td><td class="num hide">${usd(p.collateral)}</td><td class="num">${usd(Math.max(0, p.equity))}</td><td>${b ? `<button class="btn small" data-i="${i}" data-a="${b[0]}" ${wait ? "disabled" : ""}>${b[1]}</button>` : ""}</td></tr>` }).join("")}</tbody></table>`
-  }
-  const orders = () => {
-    const list = Chain.s.orders, s = Chain.s
-    if (!list.length) return `<p class="empty">No open orders</p>`
-    return `<table><thead><tr><th>Order</th><th>Amount</th><th>Limit price</th><th>Status</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((o, i) => `<tr><td><b>${o.type === "position" ? `${o.isOpen ? (o.isLong ? "Buy" : "Sell") : "Close"} ${s.issuers[o.t].name} protection` : o.type === "liquidity" ? (o.isAdding ? "Pool deposit" : "Pool withdrawal") : "Withdraw margin"}</b></td>
-      <td class="num">${o.type === "position" ? usd(n(o.size) * 100, 0) : o.type === "liquidity" && !o.isAdding ? fmt(n(o.raw)) + " PLP" : usd(n(o.raw, 6))}</td><td class="num">${o.type === "position" && !o.isMarket ? fmt(n(o.price), 3) : "–"}</td><td>${o.why || ""}</td>
-      <td><button class="btn small" data-o="${i}" ${s.time < o.placedAt + 300 ? `disabled title="Orders can be cancelled five minutes after they are placed"` : ""}>Cancel</button></td></tr>`).join("")}</tbody></table>`
-  }
-  const activity = () => {
-    if (!Chain.me) return `<p class="empty">Connect to see your trades</p>`
-    if (!acts) return `<p class="empty">Loading</p>`
-    if (!acts.length) return `<p class="empty">No recent trades</p>`
-    const what = { OpenPosition: "Opened", ClosePosition: "Closed", Liquidate: "Liquidated", SettlePosition: "Paid out" }
-    return `<table><thead><tr><th>Trade</th><th>Amount</th><th>Price</th><th>Profit or loss</th><th>Premium</th><th>Fee</th></tr></thead><tbody>${acts.map((a) => `<tr><td><b>${what[a.kind]}</b> ${Chain.s.issuers[a.t].name}, ${TERMS[a.isLong].side.toLowerCase()}</td><td class="num">${usd(a.size * 100, 0)}</td><td class="num">${Chain.d.explorer ? `<a class="u" href="${Chain.d.explorer}/tx/${a.tx}" target="_blank" rel="noopener">${fmt(a.price, 3)}</a>` : fmt(a.price, 3)}</td>
-      <td class="num ${cls(a.pnl)}">${a.kind === "OpenPosition" ? "–" : gain(a.pnl)}</td><td class="num ${cls(a.premium)}">${gain(a.premium)}</td><td class="num">${usd(a.fee)}</td></tr>`).join("")}</tbody></table>`
-  }
   view.live = () => {
     const x = x_(), s = Chain.s
     text("#title", `${x.name} protection`)
@@ -279,13 +456,7 @@ function tradePage(t) {
         <div class="meter" role="img" aria-label="${fmt(share, 0)}% bought"><i style="width:${share}%"></i></div><p>${covered ? `The pool covers the other ${usd(covered, 0)}.` : !L && !S ? "No open protection." : S > L ? `Sellers are ahead by ${usd(S - L, 0)}. The pool pays their premium.` : "Balanced."}</p></div>
       <div><h3>Pool risk limit</h3><div class="kv"><span>Loss to the pool in a default</span><span class="num">${usd(x.worst, 0)}</span></div><div class="kv"><span>Most it may risk here</span><span class="num">${usd(x.worstLimit, 0)}</span></div>
         <div class="meter" role="img" aria-label="${fmt(x.worst / x.worstLimit * 100, 0)}% of the limit used"><i style="width:${Math.min(100, x.worst / (x.worstLimit || 1) * 100)}%"></i></div><p>There is no order book. The pool takes the other side at the published price, up to this limit.</p></div></div>`)
-    put("#table", tab === "pos" ? positions() : tab === "ord" ? orders() : activity())
-    const pos = [...s.positions], ords = [...s.orders]
-    $$("#table [data-a]").forEach((b) => b.onclick = () => { const p = pos[b.dataset.i]; act(b, () => b.dataset.a === "close" ? Chain.close(p) : b.dataset.a === "collect" ? Chain.collect(p) : Chain.takeMargin(p), b.dataset.a === "close" ? "Closing at the next price" : b.dataset.a === "collect" ? "Payout sent to your wallet" : "Margin returned") })
-    $$("#table [data-o]").forEach((b) => b.onclick = () => act(b, () => Chain.cancel(ords[b.dataset.o]), "Order cancelled"))
-    calc()
-    const key = s.block
-    if (tab === "act" && Chain.me && view.actKey !== key) { view.actKey = key; Chain.activity().then((a) => { acts = a; if (tab === "act" && $("#table")) put("#table", activity()) }).catch(() => {}) }
+    account.live(); calc()
   }
 }
 

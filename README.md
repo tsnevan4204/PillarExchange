@@ -23,8 +23,10 @@ minutes in, Oracle's credit spread widens by 100bp.
 1. **Bonds**: get test USDC, then buy Oracle bonds. The order fills at the next price.
 2. **Hedge with protection**: the app sizes the trade for you. When the spread jumps, the bonds lose and the hedge gains.
 3. **Trade**: sell protection instead, and earn the premium.
-4. **Pool**: deposit USDC to back the trades that buyers and sellers don't match.
-5. **Default**: act one out from another terminal, with `halt` first and then `settle` (40% recovery).
+4. **Manage** a position: close part of it, change its margin, or set a take profit and stop loss.
+5. **Pool**: deposit USDC to back the trades that buyers and sellers don't match.
+6. **Portfolio** shows what a wider spread would cost you after your hedges, and **Feeds** lists every onchain price.
+7. **Default**: act one out from another terminal, with `halt` first and then `settle` (40% recovery).
 
 ```bash
 curl -X POST localhost:5173/demo/ORCL/halt

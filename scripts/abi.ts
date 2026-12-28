@@ -5,8 +5,9 @@ import { APP } from "../services/deployment"
 
 const USED: Record<string, string[] | null> = { // null = everything
   PillarFeedRegistry: ["publish", "proposeLargeMove", "confirmLargeMove", "feedOf", "feedCount", "LargeMove"],
-  PillarFeed: ["latestDetail", "latestAnswer", "latestTimestamp", "latestRound", "getAnswer", "description"],
+  PillarFeed: ["latestDetail", "latestAnswer", "latestTimestamp", "latestRound", "latestRoundData", "getAnswer", "description"],
   BasketVault: null, LiquidityPool: null, OrderBook: null, Reader: null,
+  MockBondVenue: ["quote", "buy", "sell", "halfSpreadBps"],
   MockUSDC: ["faucet", "FAUCET_AMOUNT", "balanceOf", "allowance", "approve", "transfer", "Transfer"],
   ERC20: ["balanceOf", "allowance", "approve", "totalSupply", "symbol", "Transfer"],
 }

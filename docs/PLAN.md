@@ -45,6 +45,6 @@ Not needed: Alchemy/Infura keys, real AVAX, real USDC, or a data vendor key.
 
 ## Left out of the MVP
 
-- Take-profit and stop-loss orders work in the contracts but aren't in the app.
+- Single bonds trade against a test dealer at the last price, not the next one.
 - One keeper and one publisher; no timelock, no audit.
 - Bonds, dollars, trades and credit spreads are simulated. Only the Treasury curve is real.

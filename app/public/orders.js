@@ -18,7 +18,7 @@
     const sub = parseSub(hex((word(a) >> 72n) << 72n, 32))
     if (type === 3) return { ...o, ...sub, type: "withdrawal", raw: take(b, 160, 96) }
     const flags = Number(take(b, 144, 8))
-    return { ...o, ...sub, type: "position", flags, isOpen: !!(flags & FLAGS.OPEN), isMarket: !!(flags & FLAGS.MARKET),
+    return { ...o, ...sub, type: "position", flags, isOpen: !!(flags & FLAGS.OPEN), isMarket: !!(flags & FLAGS.MARKET), isTrigger: !!(flags & FLAGS.TRIGGER),
       size: take(b, 160, 96), price: take(c, 160, 96), collateral: take(c, 64, 96), expires: Number(take(b, 96, 24)) * 10 }
   }
 

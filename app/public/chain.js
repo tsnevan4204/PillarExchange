@@ -26,8 +26,9 @@ const Chain = {
   contracts(on) {
     const d = this.d, at = (k, a) => new Contract(a, this.abi[k], on), out = {
       reader: at("Reader", d.reader), pool: at("LiquidityPool", d.pool), book: at("OrderBook", d.orderBook), usdc: at("MockUSDC", d.usdc),
-      lp: at("ERC20", d.lpToken), feeds: {}, vaults: {}, tokens: {} }
+      lp: at("ERC20", d.lpToken), venue: at("MockBondVenue", d.venue), feeds: {}, vaults: {}, tokens: {}, bonds: {} }
     for (const f in d.feeds) out.feeds[f] = at("PillarFeed", d.feeds[f])
+    for (const b in d.bonds) out.bonds[b] = at("ERC20", d.bonds[b])
     for (const t of d.issuers) { out.vaults[t] = at("BasketVault", d.baskets[t].vault); out.tokens[t] = at("ERC20", d.baskets[t].token) }
     return out
   },
@@ -61,12 +62,14 @@ const Chain = {
         for (const long of [true, false]) q[`${t}.${long}`] = [c.pool, "getPosition", [subAccount(me, i + 1, long)]]
       }
     })
+    for (const f in d.feeds) q[`feed.${f}`] = [c.feeds[f], "latestDetail"]
+    if (me) for (const b in d.bonds) q[`bond.${b}`] = [c.bonds[b], "balanceOf", [me]]
     if (me) { q.usdc = [c.usdc, "balanceOf", [me]]; q.lp = [c.lp, "balanceOf", [me]] }
     const r = await this.many(q)
     if (this.me !== me) return // the account changed while this was loading
     await this.updateSeries(r)
 
-    const s = { time: r.time, block: r.block, issuers: {}, positions: [], orders: [], basketOrders: [] }
+    const s = { time: r.time, block: r.block, issuers: {}, bonds: {}, feeds: {}, positions: [], orders: [], basketOrders: [] }
     s.pool = { cash: n(r.pool.cash), value: n(r.pool.value), supply: n(r.pool.lpSupply), price: n(r.pool.lpPrice), fee: r.pool.liquidityFeeRate / 1e5, limit: r.pool.exposureLimit / 1e5 }
     d.issuers.forEach((t, i) => {
       const val = (k) => n(r[`${t}.${k}`].answer, 8), m = r[`${t}.market`], a = r[`${t}.asset`], v = r[`${t}.reserves`], h = this.hist[t]
@@ -97,6 +100,11 @@ const Chain = {
         s.positions.push({ t, id: i + 1, isLong: long, size: n(p.size), sizeRaw: p.size, collateral: n(p.collateral), entry: n(p.entryPrice), mark: n(p.price), pnl: n(p.pnl), premium: n(p.premium), equity: n(p.equity) })
       }
     })
+    for (const f in d.feeds) { const v = r[`feed.${f}`]; s.feeds[f] = { name: f, address: d.feeds[f], value: n(v.answer, 8), updated: v.updatedAt.toNumber(), status: v.status, inputs: v.inputs.toNumber(), round: v.round.toNumber() } }
+    for (const b in d.bonds) {
+      const t = b.split("-")[0], h = this.hist[t], f = s.feeds["BOND." + b], held = me ? r[`bond.${b}`] : null
+      s.bonds[b] = { id: b, t, address: d.bonds[b], terms: [...h.bonds, ...h.left].find((x) => x.id === b), price: f.value, feed: f, held: held ? n(held) : 0, heldRaw: held }
+    }
     if (me) {
       s.usdc = n(r.usdc, 6); s.lp = n(r.lp); s.lpRaw = r.lp
       s.orders = r.orders.orderArray.map(decode).filter((o) => o.owner === me.toLowerCase()).sort((a, b) => b.id - a.id)
@@ -144,8 +152,10 @@ const Chain = {
   /** This account's trades, newest first. Public nodes only search recent blocks. */
   async activity() {
     const { pool } = this.c, me = this.me; if (!me) return []
-    const from = Math.max(this.d.block, this.s.block - 2000), names = ["OpenPosition", "ClosePosition", "Liquidate", "SettlePosition"]
-    const logs = await this.rpc.getLogs({ address: pool.address, fromBlock: from, toBlock: "latest", topics: [names.map((x) => pool.interface.getEventTopic(x)), utils.hexZeroPad(me, 32)] })
+    const names = ["OpenPosition", "ClosePosition", "Liquidate", "SettlePosition"], topics = [names.map((x) => pool.interface.getEventTopic(x)), utils.hexZeroPad(me, 32)]
+    const last = this.s.block, parts = []
+    for (let to = last; to >= this.d.block && parts.length < 8; to -= 2000) parts.unshift(this.rpc.getLogs({ address: pool.address, fromBlock: Math.max(this.d.block, to - 1999), toBlock: to, topics }))
+    const logs = (await Promise.all(parts)).flat()
     return logs.map((l) => {
       const e = pool.interface.parseLog(l), a = e.args.args
       return { kind: e.name, tx: l.transactionHash, block: l.blockNumber, t: this.d.issuers[e.args.assetId - 1], isLong: a.isLong, size: n(a.amount), price: n(a.assetPrice), pnl: n(a.pnlUsd), premium: n(a.premiumUsd), fee: n(a.feeUsd) }
@@ -211,7 +221,18 @@ const Chain = {
     return this.send(this.c.book, "placePositionOrder", [subAccount(this.me, id, isLong), a, raw(units, 18), limit ? raw(limit, 18) : 0,
       limit ? FLAGS.OPEN : FLAGS.OPEN | FLAGS.MARKET, limit ? this.s.time + 7 * 86400 : 0, NONE])
   },
-  close(p) { return this.send(this.c.book, "placePositionOrder", [subAccount(this.me, p.id, p.isLong), 0, p.sizeRaw, 0, FLAGS.MARKET | FLAGS.WITHDRAW, 0, NONE]) },
+  /** Close all of a position, or `units` of it. */
+  close(p, units) { return this.send(this.c.book, "placePositionOrder", [subAccount(this.me, p.id, p.isLong), 0, units ? raw(units, 18) : p.sizeRaw, 0, FLAGS.MARKET | FLAGS.WITHDRAW, 0, NONE]) },
+  /** Two closing orders, at a profit and at a loss. When one fills, the contracts cancel the other. */
+  exits(p, profit, loss) {
+    const until = this.s.time + 29 * 86400
+    return this.send(this.c.book, "placePositionOrder", [subAccount(this.me, p.id, p.isLong), 0, p.sizeRaw, 0, FLAGS.TPSL, until, { tpPrice: raw(profit, 18), slPrice: raw(loss, 18), tpslDeadline: until }])
+  },
+  async addMargin(p, dollars) { const a = raw(dollars, 6); await this.allow(this.c.usdc, this.c.book.address, a); return this.send(this.c.book, "depositCollateral", [subAccount(this.me, p.id, p.isLong), a]) },
+  withdrawMargin(p, dollars) { return this.send(this.c.book, "placeWithdrawalOrder", [subAccount(this.me, p.id, p.isLong), raw(dollars, 6)]) },
+  async buyBond(b, dollars) { const { usdc, venue, bonds } = this.c, a = raw(dollars, 6); await this.allow(usdc, venue.address, a); return this.send(venue, "buy", [bonds[b].address, a]) },
+  async sellBond(b, units) { const { venue, bonds } = this.c; await this.allow(bonds[b], venue.address, units); return this.send(venue, "sell", [bonds[b].address, units]) },
+  async feedHistory(name) { const h = await this.c.reader.history(this.d.feeds[name], 400); return { t: h.times.map((x) => x.toNumber()), y: h.answers.map((x) => n(x, 8)) } },
   collect(p) { return this.send(this.c.pool, "settlePosition", [subAccount(this.me, p.id, p.isLong)]) },
   takeMargin(p) { return this.send(this.c.book, "withdrawAllCollateral", [subAccount(this.me, p.id, p.isLong)]) },
   async cancel(o) { const r = await this.send(this.c.book, "cancelOrder", [o.id]); this.cancelled.add(o.id); return r },
@@ -223,6 +244,7 @@ const NONE = { tpPrice: 0, slPrice: 0, tpslDeadline: 0 }
 // ------------------------------------------------------------------ what went wrong, in words
 const ORDER_WAITS = { OLD: "Waiting for the next price", LMT: "Waiting for your limit" }
 const MESSAGES = {
+  "A>S": "The position is now smaller than this order.", "C<W": "There isn't that much margin.", TMO: "This position has too many exit orders.", "bond price not tradable": "The bond's price is too old to trade on.",
   "!IM": "Not enough margin for this size at the current price.", "!MM": "This would leave too little margin.", "M=0": "The margin has run out. The position will be liquidated.",
   CAP: "The pool can't back this much more protection on this company.", MAX: "This market is at its size limit.", HLT: "Trading in this market is halted.", SET: "Waiting for a settled market to be paid out.",
   STL: "The price is too old to trade on.", FED: "The price feed says not to trade.", OLD: "Waiting for the next price.", LIQ: "The pool doesn't have enough cash.",
