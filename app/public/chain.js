@@ -150,15 +150,15 @@ const Chain = {
     const was = [...old.orders, ...fresh.filter((o) => o.type !== "basket" && !known.has(o.id))], baskets = [...old.basketOrders, ...fresh.filter((o) => o.type === "basket" && !old.basketOrders.some((x) => x.t === o.t && x.id === o.id))]
     for (const o of was) if (!open.has(o.id) && !this.cancelled.has(o.id)) {
       const late = o.type !== "liquidity" && s.time > o.placedAt + (o.type === "position" && !o.isMarket ? o.expires : 4 * 86400)
-      say.add(late ? "An order expired without filling" : o.type === "position" ? `${o.isOpen ? "Order filled" : "Position closed"}: ${o.t} at ${fmt(s.issuers[o.t].mark, 3)}` : o.type === "liquidity" ? (o.isAdding ? "Deposit added to the pool" : "Withdrawal paid") : "Margin withdrawn")
+      say.add(late ? "An order expired without filling" : o.type === "position" ? `${o.isOpen ? "Order filled" : "Position closed"}: ${s.issuers[o.t].name} protection` : o.type === "liquidity" ? (o.isAdding ? "Deposit added to the pool" : "Withdrawal paid") : "Margin withdrawn")
     }
     say.forEach((x) => toast(x))
     for (const p of old.positions) if (p.size && s.issuers[p.t].state === "Settled" && !s.positions.some((x) => x.t === p.t && x.isLong === p.isLong && x.size)) {
-      toast(`${p.t} protection paid out`)
+      toast(`${s.issuers[p.t].name} protection paid out`)
     }
     for (const o of baskets) if (o.state === 1) {
       const now = s.basketOrders.find((x) => x.t === o.t && x.id === o.id)
-      if (now?.state === 2) toast(o.isBuy ? `Bought ${fmt(now.result, 2)} p${o.t}` : `Redeemed ${fmt(o.amount, 2)} p${o.t} for ${usd(now.result)}`)
+      if (now?.state === 2) toast(o.isBuy ? `Bought ${fmt(now.result, 2)} p${o.t}` : `Sold ${fmt(o.amount, 2)} p${o.t} for ${usd(now.result)}`)
     }
   },
 

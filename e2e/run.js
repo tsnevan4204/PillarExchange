@@ -41,6 +41,7 @@ async function person(browser, name, fn, o = {}) {
     waitText: (s, t, timeout) => page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent.includes(t), [s, t], { timeout }),
     shot: async (f) => { if (SHOTS) { await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({ path: join(SHOTS, f + ".png"), fullPage: true }) } },
     funds: async () => { if (await page.$("#connect")) await page.click("#connect"); await page.click("#faucet"); await h.waitText("#bal", "$100,000.00") },
+    empty: (s) => page.waitForFunction((s) => !document.querySelector(s).textContent, s),
     go: async (hash) => { await page.evaluate((x) => { location.hash = x }, hash); await page.waitForTimeout(150) },
     cell: (row, col) => page.textContent(`#table tbody tr:nth-child(${row}) td:nth-child(${col})`),
     fits: async (what) => { const w = await page.evaluate(() => [document.documentElement.scrollWidth, innerWidth]); assert(w[0] <= w[1], `${what} is ${w[0]}px wide on a ${w[1]}px screen`) },
@@ -54,22 +55,22 @@ async function person(browser, name, fn, o = {}) {
 const journeys = {
   async "buys Oracle bonds, hedges them, and the spread jumps"(h) {
     const { page } = h
-    await h.open(); await h.waitText("#hp", "bp"); await h.shot("home"); await page.click(".hero a:has-text('Browse bonds')"); await h.waitText("h1", "by company"); await h.shot("bonds"); await page.click("#only button:has-text('Oracle')"); assert(!(await h.text("#singles")).includes("Apple"), "the company filter works"); await page.click("#connect"); await h.waitText("#notice", "You need test dollars"); await h.funds(); await page.waitForFunction(() => !document.querySelector("#notice").textContent)
-    await page.click("#rows a:has-text('Oracle')"); await page.fill("#amt", "20,000"); await page.click("#go"); await h.toast("Order placed")
+    await h.open(); await page.waitForSelector(".market:nth-child(3)"); await h.shot("home"); await h.funds(); assert(!(await page.$("#faucet")), "test money is offered only to those who need it")
+    await page.click('#rows [aria-label="Oracle bonds"]'); await page.fill("#amt", "20,000"); await page.click("#go"); await h.toast("Order placed")
     await h.waitText("#pending", "$20,000.00"); await h.toast("Bought"); await page.waitForSelector("#hedge a"); await page.waitForFunction(() => !document.querySelector("#pending").textContent)
     const value = money(await h.text("#hedge h3")); near(value, 19980, 25, "basket value after buying")
     await page.click("#hedge a"); await page.waitForSelector("#size")
     const size = Number((await page.inputValue("#size")).replace(/,/g, "")); near(size, 36000, 3500, "suggested hedge")
     assert(await page.isHidden("#limbox"), "limit field is hidden for a next-price order")
-    await page.click("#go"); await h.toast("Order placed"); await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "Waiting for the next price")
-    await h.toast("Order filled: ORCL"); await page.click("#list button:has-text('Positions')"); await h.waitText("#table", "Oracle")
-    await page.waitForFunction(() => parseFloat(document.querySelector("#stats b").textContent) > 190); await page.waitForTimeout(300) // the 100bp jump
-    const pnl = money(await h.cell(1, 5)); assert(pnl > 1200 && pnl < 1900, `hedge gained ${pnl}`); assert(/At a spread of 0 bp: −\$.*: \+\$/.test(await page.getAttribute("#payoff svg", "aria-label")), "the payoff chart loses below and gains above"); await h.shot("trade")
+    await page.click("#go"); await h.toast("Order placed"); await h.waitText("#orders", "Waiting for the next price")
+    await h.toast("Order filled: Oracle"); await h.waitText("#table", "Oracle")
+    await page.waitForFunction(() => parseFloat(document.querySelector("#p").textContent) > 1.9); await page.waitForTimeout(300) // the 100bp jump
+    await page.click("#every summary"); const pnl = money(await h.cell(1, 3)); assert(pnl > 1200 && pnl < 1900, `hedge gained ${pnl}`); assert(/At a spread of 0%: −\$.*: \+\$/.test(await page.getAttribute("#payoff svg", "aria-label")), "the payoff chart loses below and gains above"); await h.shot("trade")
     await h.go("#/bonds/ORCL"); const after = money(await h.text("#hedge h3")), lost = value - after
     assert(pnl / lost > 0.75 && pnl / lost < 1.3, `hedge gained ${pnl}, basket lost ${lost}`); await h.shot("basket")
-    await h.go("#/trade/ORCL"); await page.click("#table button:has-text('Close')"); await h.toast("Position closed"); await h.waitText("#table", "No positions")
-    await page.click("#list button:has-text('Activity')"); await h.waitText("#table", "Closed"); await h.waitText("#table", "Opened"); near(money(await h.cell(1, 4)), pnl, 250, "profit in the activity list")
-    await h.go("#/bonds/ORCL"); await page.click("#side button:has-text('Redeem')"); await page.click("#max"); await page.click("#go"); await h.toast("Order placed"); await h.toast("Redeemed")
+    await h.go("#/trade/ORCL"); await page.click("#table button:has-text('Close')"); await h.toast("Position closed"); await h.empty("#table")
+    await page.click("#history summary"); await h.waitText("#acts", "Closed"); await h.waitText("#acts", "Opened"); near(money(await page.textContent("#acts tbody tr:nth-child(1) td:nth-child(3)")), pnl, 250, "profit in the activity list")
+    await h.go("#/bonds/ORCL"); await page.click("#side button:has-text('Sell')"); await page.click("#max"); await page.click("#go"); await h.toast("Order placed"); await h.toast("Sold")
     await page.waitForFunction(() => !document.querySelector("#hedge").textContent); const end = money(await h.text("#bal")); near(end, 100000 - lost + pnl, 450, "cash at the end")
   },
 
@@ -79,12 +80,12 @@ const journeys = {
     await h.funds(); const log = await page.evaluate(() => window.walletLog.join()); assert(log.includes("wallet_switchEthereumChain") && log.includes("wallet_addEthereumChain"), log)
     await page.click("#side button:has-text('Sell')"); assert.equal(await page.getAttribute("#lev", "max"), "4"); assert((await h.text("#def")).includes("−"), "a default is shown as a loss")
     await page.evaluate(() => { window.decline = true }); await page.click("#go"); await h.toast("You declined"); await page.evaluate(() => { window.decline = false })
-    await page.fill("#size", "2,000,000"); await h.waitText("#err", "can take"); assert(await page.isDisabled("#go"))
-    await page.fill("#size", "200000"); await page.fill("#lev", "1"); await h.waitText("#err", "enough test USDC"); await page.fill("#lev", "4"); await page.fill("#size", "abc"); assert(await page.isDisabled("#go")); await page.fill("#size", "10000")
-    await page.click("#kind button:has-text('Limit')"); await page.fill("#lim", "400"); await page.click("#go"); await h.toast("Limit order placed")
-    await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "Waiting for your limit", 60000); assert(await page.isDisabled("#table button"), "can't cancel in the first five minutes")
-    await page.click("#kind button:has-text('Next price')"); await page.click("#go"); await h.toast("Order filled: AAPL"); await page.click("#list button:has-text('Positions')"); await h.waitText("#table", "Selling protection")
-    await page.click("#faucet"); await h.toast("once an hour")
+    await page.fill("#size", "2,000,000"); await h.waitText("#err", "The pool can take"); assert(await page.isDisabled("#go"))
+    await page.fill("#size", "200000"); await page.click("#opts summary"); await page.fill("#lev", "1"); await h.waitText("#err", "enough test USDC"); await page.fill("#lev", "4"); await page.fill("#size", "abc"); assert(await page.isDisabled("#go")); await page.fill("#size", "10000")
+    await page.click("#kind button:has-text('Limit')"); await page.fill("#lim", "4"); await page.click("#go"); await h.toast("Limit order placed")
+    await h.waitText("#orders", "Waiting for your limit", 60000); assert(await page.isDisabled("#orders button"), "can't cancel in the first five minutes")
+    await page.click("#kind button:has-text('Next price')"); await page.click("#go"); await h.toast("Order filled: Apple"); await h.waitText("#table", "Sold")
+    assert.equal(await page.evaluate(() => Chain.faucet().then(() => "allowed", explain)), "You can get test USDC once an hour.")
     await page.reload(); await page.waitForSelector("#connect")
   },
 
@@ -102,29 +103,29 @@ const journeys = {
   },
 
   async "buys one bond, manages a position and sees it all in the portfolio"(h) {
-    const { page } = h, bp = async () => parseFloat(await h.text("#stats b"))
-    const marginIs = (v) => page.waitForFunction((v) => Math.abs(Number(document.querySelector("#table tbody td:nth-child(7)").textContent.replace(/[$,]/g, "")) - v) < 1, v)
-    await h.open("#/portfolio"); await h.waitText("#gate", "Connect a wallet"); await h.go("#/bonds"); await page.click("#singles tr:first-child a"); await h.waitText("h1", "Apple"); await h.funds()
+    const { page } = h, bp = async () => parseFloat(await h.text("#p")) * 100, pc = (x) => (x / 100).toFixed(2), margin_ = () => page.evaluate(() => Chain.s.positions[0].collateral)
+    const marginIs = (v) => page.waitForFunction((v) => Math.abs(Chain.s.positions[0].collateral - v) < 1, v)
+    await h.open("#/portfolio"); await h.waitText("#gate", "Connect wallet"); await h.go("#/bonds/AAPL"); await page.click("#singles tr:first-child a"); await h.waitText("h1", "2028"); await h.funds()
     await page.fill("#amt", "10000"); await page.click("#go"); await h.toast("Bond bought"); await h.waitText("#bal", "$90,000.00"); await page.waitForSelector("#chart svg"); await h.shot("bond")
-    await h.go("#/bonds/AAPL"); await page.fill("#amt", "5000"); await page.click("#go"); await h.toast("Bought"); await h.go("#/trade/AAPL"); await page.fill("#size", "8000"); await page.fill("#lev", "4"); await page.click("#go"); await h.toast("Order filled: AAPL")
-    await page.click("#table button:has-text('Manage')"); const margin = money(await h.cell(1, 7))
+    await h.go("#/bonds/AAPL"); await page.fill("#amt", "5000"); await page.click("#go"); await h.toast("Bought"); await h.go("#/trade/AAPL"); await page.fill("#size", "8000"); await page.click("#go"); await h.toast("Order filled: Apple")
+    await page.click("#table button:has-text('Manage')"); const margin = await margin_()
     await page.fill("#mamt", "300"); await page.click("#madd"); await h.toast("Margin added"); await marginIs(margin + 300); await page.fill("#mamt", "90000"); await page.click("#mtake"); await h.toast("You can withdraw up to")
     await page.fill("#mamt", "200"); await page.click("#mtake"); await h.toast("Withdrawal placed"); await h.toast("Margin withdrawn"); await marginIs(margin + 100)
-    await page.fill("#mpart", "3,000"); await page.click("#mclose"); await h.toast("Closing at the next price"); await h.toast("Position closed"); await page.waitForFunction(() => document.querySelector("#table tbody td:nth-child(3)")?.textContent === "$5,000")
-    await page.fill("#mpart", "9000"); await page.click("#mclose"); await h.toast("smaller than that"); const at = await bp(); await page.fill("#mtp", String(Math.round(at - 10))); await page.click("#mset"); await h.toast("must be above")
-    await page.fill("#mtp", String(Math.round(at + 400))); await page.fill("#msl", String(Math.max(1, Math.round(at / 3)))); await h.shot("manage"); await page.click("#mset"); await h.toast("stop loss set"); await h.waitText("#mexit", "Already set"); assert(await page.isDisabled("#mset"))
-    await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "Take profit"); await h.waitText("#table", "Stop loss")
+    await page.fill("#mpart", "3,000"); await page.click("#mclose"); await h.toast("Closing at the next price"); await h.toast("Position closed"); await page.waitForFunction(() => document.querySelector("#table tbody td:nth-child(2)")?.textContent === "$5,000")
+    await page.fill("#mpart", "9000"); await page.click("#mclose"); await h.toast("smaller than that"); const at = await bp(); await page.fill("#mtp", pc(at - 10)); await page.click("#mset"); await h.toast("must be above")
+    await page.fill("#mtp", pc(at + 400)); await page.fill("#msl", pc(at / 3)); await h.shot("manage"); await page.click("#mset"); await h.toast("stop loss set"); await h.waitText("#mexit", "Already set"); assert(await page.isDisabled("#mset"))
+    await h.waitText("#orders", "Take profit"); await h.waitText("#orders", "Stop loss")
     await h.go("#/portfolio"); await h.waitText("#risk", "Apple"); await h.shot("portfolio"); near(money(await h.text("#total")), 99980, 80, "portfolio total")
-    const row = (c) => page.textContent(`#risk tr:first-child td:nth-child(${c})`), lose = money(await row(3)), won = money(await row(4)), net = money(await row(5)); assert(lose < 0 && won > 0, `${lose} ${won}`); near(net, lose + won, 0.02, "net risk"); near(money(await row(2)), 14985, 40, "bonds")
-    await h.go("#/trade/AAPL"); await page.click("#table button:has-text('Close')"); await h.toast("Position closed"); await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "No open orders")
+    const row = (c) => page.textContent(`#risk tr:first-child td:nth-child(${c})`), lose = money(await row(2)), won = money(await row(3)), net = money(await row(4)); assert(lose < 0 && won > 0, `${lose} ${won}`); near(net, lose + won, 0.02, "net risk"); near(money((await h.text("#parts")).split("Bonds")[1]), 14985, 40, "bonds")
+    await h.go("#/trade/AAPL"); await page.click("#table button:has-text('Close')"); await h.toast("Position closed"); await h.empty("#orders")
     await h.go("#/bonds/AAPL/AAPL-2028"); await page.click("#side button:has-text('Sell')"); await page.click("#max"); await page.click("#go"); await h.toast("Bond sold"); await page.waitForFunction(() => document.querySelector("#max").textContent.startsWith("$0.0"))
   },
 
   async "a stop loss closes the position"(h) {
     const { page } = h
-    await h.open("#/trade/ORCL"); await h.funds(); await page.click("#side button:has-text('Sell')"); await page.fill("#size", "5000"); await page.click("#go"); await h.toast("Order filled: ORCL"); await page.click("#table button:has-text('Manage')")
-    const at = parseFloat(await h.text("#stats b")); if (at > 180) return; await page.fill("#mtp", "20"); await page.fill("#msl", "170"); await page.click("#mset"); await h.toast("stop loss set") // Oracle is about to jump 100bp
-    await h.toast("Position closed"); await h.waitText("#table", "No positions"); await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "No open orders"); await page.click("#list button:has-text('Activity')"); await h.waitText("#table", "Closed"); assert(money(await h.cell(1, 4)) < -100, "the jump cost money")
+    await h.open("#/trade/ORCL"); await h.funds(); await page.click("#side button:has-text('Sell')"); await page.fill("#size", "5000"); await page.click("#go"); await h.toast("Order filled: Oracle"); await page.click("#table button:has-text('Manage')")
+    if (parseFloat(await h.text("#p")) > 1.8) return; await page.fill("#mtp", "0.2"); await page.fill("#msl", "1.7"); await page.click("#mset"); await h.toast("stop loss set") // Oracle is about to jump 100bp
+    await h.toast("Position closed"); await h.empty("#table"); await h.empty("#orders"); await page.click("#history summary"); await h.waitText("#acts", "Closed"); assert(money(await page.textContent("#acts tbody tr:nth-child(1) td:nth-child(3)")) < -100, "the jump cost money")
   },
 
   async "reads the feeds"(h) {
@@ -135,38 +136,38 @@ const journeys = {
 
   async "reads every page on a phone"(h) {
     const { page } = h
-    for (const [hash, name] of [["#/", "home"], ["#/bonds", "bonds"], ["#/bonds/AAPL", "basket"], ["#/trade/CRWV", "trade"], ["#/pool", "pool"], ["#/portfolio", "portfolio"], ["#/feeds", "feeds"], ["#/feeds/CDS.ORCL.5Y.MARK", "feed"], ["#/bonds/ORCL/ORCL-2036", "bond"]]) {
+    for (const [hash, name] of [["#/", "home"], ["#/bonds/AAPL", "basket"], ["#/trade/CRWV", "trade"], ["#/pool", "pool"], ["#/portfolio", "portfolio"], ["#/feeds", "feeds"], ["#/feeds/CDS.ORCL.5Y.MARK", "feed"], ["#/bonds/ORCL/ORCL-2036", "bond"]]) {
       await h.go(hash).catch(() => {}); if (hash === "#/") await h.open(hash); await page.waitForTimeout(600); await h.fits(name); await h.shot("phone-" + name)
     }
-    await h.funds(); await h.go("#/trade/CRWV"); await page.fill("#size", "5000"); await page.tap("#go"); await h.toast("Order filled: CRWV"); await h.waitText("#table", "CoreWeave"); await page.click("#table button:has-text('Manage')"); await h.fits("trade with a position"); await h.shot("phone-manage")
+    await h.funds(); await h.go("#/trade/CRWV"); await page.fill("#size", "5000"); await page.tap("#go"); await h.toast("Order filled: CoreWeave"); await h.waitText("#table", "CoreWeave"); await page.click("#table button:has-text('Manage')"); await h.fits("trade with a position"); await h.shot("phone-manage")
   },
 
   async "works with the keyboard and names every control"(h) {
     const { page } = h
     await h.open("#/trade/AAPL"); await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => document.activeElement.textContent), "Skip to content")
-    for (const hash of ["#/", "#/bonds", "#/bonds/CRWV", "#/trade/AAPL", "#/pool", "#/portfolio", "#/feeds", "#/feeds/PILLAR.AAPL.YIELD", "#/bonds/AAPL/AAPL-2028"]) {
+    for (const hash of ["#/", "#/bonds/CRWV", "#/trade/AAPL", "#/pool", "#/portfolio", "#/feeds", "#/feeds/PILLAR.AAPL.YIELD", "#/bonds/AAPL/AAPL-2028"]) {
       await h.go(hash); await page.waitForTimeout(200)
       const bad = await page.$$eval("button,a,input", (all) => all.filter((e) => !(e.textContent.trim() || e.getAttribute("aria-label") || e.closest("label") || (e.id && document.querySelector(`label[for="${e.id}"]`)))).map((e) => e.outerHTML))
       assert.deepEqual(bad, [], hash); assert.equal(await page.$$eval("h1", (x) => x.length), 1)
     }
-    await h.go("#/bonds/ZZZ"); await h.waitText("h1", "Corporate bonds"); await h.go("#/trade/ORCL?size=<img>"); await h.waitText("h1", "Oracle"); assert.equal(await page.inputValue("#size"), "10,000")
+    await h.go("#/bonds/ZZZ"); await h.waitText("h1", "Markets"); await h.go("#/trade/ORCL?size=<img>"); await h.waitText("h1", "Oracle"); assert.equal(await page.inputValue("#size"), "10,000")
   },
 
   async "says so when the network or the deployment is missing"(h) {
     const { page } = h
-    await h.open("#/bonds"); await page.waitForSelector("#rows tr"); await page.route("http://127.0.0.1:8545/", (r) => r.abort()); await h.waitText("#strip", "Can't reach the network"); assert(await page.$("#rows tr"), "last prices stay")
+    await h.open(); await page.waitForSelector(".market"); await page.route("http://127.0.0.1:8545/", (r) => r.abort()); await h.waitText("#strip", "Can't reach the network"); assert(await page.$(".market"), "last prices stay")
     await page.unroute("http://127.0.0.1:8545/"); await h.waitText("#strip", "Testnet"); await page.route("**/deployment.json", (r) => r.fulfill({ status: 404 })); await page.reload(); await h.waitText("h1", "Not deployed")
   },
 }
 
 async function creditEvent(h) {
   const { page } = h, demo = async (step) => { const r = await fetch(`${URL}demo/CRWV/${step}`, { method: "POST" }); assert.equal(r.status, 200, await r.text()) }
-  await h.open("#/trade/CRWV"); await h.funds(); await page.fill("#size", "20000"); await page.click("#go"); await h.toast("Order filled: CRWV"); await h.waitText("#table", "CoreWeave")
-  const cash = money(await h.text("#bal")), margin = money(await h.cell(1, 7)), entry = Number((await h.cell(1, 4)).split("/")[0])
+  await h.open("#/trade/CRWV"); await h.funds(); await page.fill("#size", "20000"); await page.click("#go"); await h.toast("Order filled: CoreWeave"); await h.waitText("#table", "CoreWeave")
+  const cash = money(await h.text("#bal")), [margin, entry] = await page.evaluate(() => { const p = Chain.s.positions[0]; return [p.collateral, p.entry] })
   await demo("halt"); await h.waitText("#state", "Halted"); await h.waitText("#err", "closed to new trades"); assert(!(await page.$("#table tbody button")), "nothing to press while halted")
   await demo("settle"); await h.waitText("#state", "Settled at 160.00"); await h.shot("default")
   await page.waitForFunction((c) => Number(document.querySelector("#bal").textContent.replace(/[$,]/g, "")) > c + 1000, cash) // the keeper pays it out
-  near(money(await h.text("#bal")) - cash, margin + 200 * (160 - entry), 5, "payout"); await h.toast("paid out"); await h.waitText("#table", "No positions")
+  near(money(await h.text("#bal")) - cash, margin + 200 * (160 - entry), 5, "payout"); await h.toast("paid out"); await h.empty("#table")
 }
 
 async function ownerDesk(h) {

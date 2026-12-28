@@ -186,15 +186,22 @@ The app offers less than the contracts allow, 8x and 4x, so a price move before 
 Static files and `ethers`, no build step and no server. Every number except the pre-launch price history is read from the
 contracts, in one call, so all of a screen comes from the same block.
 
-| Page | What it does |
-|---|---|
-| Home | The three products, live prices, how an order fills |
-| Bonds | Baskets and single bonds; buy, redeem, and what backs each token |
-| Trade | Buy or sell protection at the next price or a limit; what the trade makes or loses at each spread |
-| Portfolio | Everything held, and what a 100bp wider spread would do to it after hedges |
-| Pool | Deposit, withdraw, and what each company's default could cost |
-| Feeds | Every onchain price, its history and its address |
-| Owner (`#/owner`) | Accept ownership; halt, settle or resume a market |
+The rule for every screen: show what a trader needs to decide, put the rest one click away, and use words only where a
+number, a shape or a label can't do the job.
+
+| Page | At a glance | One click away |
+|---|---|---|
+| Markets | Each company's risk (one to three bars), bond yield and credit spread | Its bonds or its protection |
+| Bonds | Price, yield, chart, a buy box | Single bonds, what backs the token |
+| Protection | Credit spread, chart, a buy or sell box: what you put in, pay or earn a day, and gain or lose in a default; your positions | Leverage and limit price, profit and loss at each spread, market depth, managing a position, history |
+| Portfolio | Total, holdings, positions, and what a 1 point wider spread would do | Managing a position, history |
+| Pool | Its size, your deposit, a deposit box | What each company's default could cost |
+| Price feeds (footer) | Every onchain price | Its history and address |
+| Owner (`#/owner`, not linked) | Accept ownership; halt, settle or resume a market; allow a publisher or keeper | |
+
+Credit spreads are shown in percent, not basis points, except on the feeds pages. A level that would liquidate a position
+is always shown in the order box, never hidden behind a click. The approach follows
+[progressive disclosure](https://www.nngroup.com/articles/progressive-disclosure/), with two levels at most.
 
 There is no order book: the pool takes the other side at the published price. Take profit and stop loss are two closing
 orders for the position, and the contracts cancel one when the other fills. A next-price order expires after 4 days, long

@@ -42,7 +42,7 @@ async function person(browser, name, who, fn) {
     said: async (t, wait = 60000) => { await page.waitForFunction((t) => { const i = window.said.findIndex((x) => x.includes(t)); if (i < 0) return false; window.said.splice(i, 1); return true }, t, { timeout: wait }); console.log(`     ${name}: ${t}`) },
     has: (s, t, wait = 60000) => page.waitForFunction(([s, t]) => document.querySelector(s)?.textContent.includes(t), [s, t], { timeout: wait }),
     shot: async (f) => { if (SHOTS) { await page.evaluate(() => scrollTo(0, 0)); await page.screenshot({ path: join(SHOTS, f + ".png"), fullPage: true }) } },
-    funds: async (least = 50000) => { if (money(await page.textContent("#bal")) < least) { await page.click("#faucet"); await h.said("test USDC added") } await page.waitForFunction((v) => Number(document.querySelector("#bal").textContent.replace(/[$,]/g, "")) >= v, least) },
+    funds: async (least = 50000) => { if (money(await page.textContent("#bal")) < least) { if (await page.$("#faucet")) { await page.click("#faucet"); await h.said("test USDC added") } else await page.evaluate(() => Chain.faucet()) } await page.waitForFunction((v) => Number(document.querySelector("#bal").textContent.replace(/[$,]/g, "")) >= v, least) },
   }
   try { await fn(h); console.log(`ok   ${name} (${Math.round((Date.now() - t) / 1000)}s)`) }
   catch (e) { process.exitCode = 1; console.log(`FAIL ${name}: ${e.message.split("\n").slice(0, 3).join(" | ")} [said: ${await page.evaluate(() => window.said.join(" / ")).catch(() => "")}]`); await h.shot("failed-" + name.replace(/\W+/g, "-")).catch(() => {}) }
@@ -51,14 +51,15 @@ async function person(browser, name, who, fn) {
 const deposit = async (h) => {
   const { page } = h; await h.open("#/pool"); await h.funds(5000); await page.click("#max"); await page.click("#go"); await h.said("Deposit placed"); await h.said("Deposit added", SLOW); await h.shot("fuji-pool")
 }
+const noPositions = (h) => h.page.waitForFunction(() => !document.querySelector("#table").textContent)
 async function closeAll(h) {
   await h.page.waitForTimeout(1000); if (!(await h.page.$("#table button:has-text('Close')"))) return
-  await h.page.click("#table button:has-text('Close')"); await h.said("Closing at the next price"); await h.said("Position closed", SLOW); await h.has("#table", "No positions")
+  await h.page.click("#table button:has-text('Close')"); await h.said("Closing at the next price"); await h.said("Position closed", SLOW); await noPositions(h)
 }
 /** Redeem the Oracle basket and sell the one bond, whatever is held of them. */
 async function sellAll(h) {
   const { page } = h
-  for (const [where, tab, done] of [["#/bonds/ORCL", "Redeem", "Redeemed"], ["#/bonds/ORCL/ORCL-2035", "Sell", "Bond sold"]]) {
+  for (const [where, tab, done] of [["#/bonds/ORCL", "Sell", "Sold"], ["#/bonds/ORCL/ORCL-2035", "Sell", "Bond sold"]]) {
     await h.go(where); await page.click(`#side button:has-text('${tab}')`); await page.waitForTimeout(500); await page.click("#max"); await page.waitForTimeout(300); if (await page.isDisabled("#go")) continue
     await page.click("#go"); await h.said(done, SLOW); await page.waitForTimeout(8000)
   }
@@ -67,20 +68,20 @@ async function hedger(h) {
   const { page } = h; await h.open("#/portfolio"); await h.funds(16000); await page.waitForTimeout(8000); const start = money(await h.text("#total")); await h.go("#/trade/ORCL"); await closeAll(h); await sellAll(h); await h.go("#/bonds/ORCL/ORCL-2035") // earlier runs may have left it holding bonds
   await page.click("#side button:has-text('Buy')"); await page.fill("#amt", "5000"); await page.click("#go"); await h.said("Bond bought"); await h.shot("fuji-bond")
   await h.go("#/bonds/ORCL"); await page.fill("#amt", "10000"); await page.click("#go"); await h.said("Order placed"); await h.said("Bought", SLOW); await page.waitForSelector("#hedge a"); await h.shot("fuji-basket")
-  await h.go("#/portfolio"); await page.click("#risk a:has-text('Hedge')"); await page.waitForSelector("#size"); await page.click("#go"); await h.said("Order placed"); await h.said("Order filled: ORCL", SLOW)
+  await h.go("#/portfolio"); await page.click("#risk a:has-text('Protect')"); await page.waitForSelector("#size"); await page.click("#go"); await h.said("Order placed"); await h.said("Order filled: Oracle", SLOW)
   await page.click("#table button:has-text('Manage')"); await page.fill("#mamt", "300"); await page.click("#madd"); await h.said("Margin added")
   await page.fill("#mpart", "2000"); await page.click("#mclose"); await h.said("Closing at the next price"); await h.said("Position closed", SLOW); await h.shot("fuji-trade")
   await h.go("#/portfolio"); await h.has("#risk", "Oracle"); near(money(await h.text("#total")), start, start * 0.03, "portfolio total"); await h.shot("fuji-portfolio")
-  const cell = (c) => page.textContent(`#risk tr:nth-child(2) td:nth-child(${c})`); const lose = money(await cell(3)), won = money(await cell(4)); assert(lose < 0 && won > -lose * 0.6, `hedge ${won} against ${lose}`)
-  await page.click("#list button:has-text('Activity')"); await h.has("#table", "Closed"); await h.has("#table", "Opened"); await h.go("#/feeds"); await h.shot("fuji-feeds"); await h.go("#/feeds/CDS.ORCL.5Y.SPREAD"); await page.waitForSelector("#chart svg"); await h.shot("fuji-feed")
+  const cell = (c) => page.textContent(`#risk tr:has-text("Oracle") td:nth-child(${c})`); const lose = money(await cell(2)), won = money(await cell(3)); assert(lose < 0 && won > -lose * 0.6, `hedge ${won} against ${lose}`)
+  await page.click("#history summary"); await h.has("#acts", "Closed"); await h.has("#acts", "Opened"); await h.go("#/feeds"); await h.shot("fuji-feeds"); await h.go("#/feeds/CDS.ORCL.5Y.SPREAD"); await page.waitForSelector("#chart svg"); await h.shot("fuji-feed")
   await h.go("#/trade/ORCL"); await closeAll(h) // leave nothing behind: capacity is for visitors
   await sellAll(h)
   await h.go("#/portfolio"); near(money(await h.text("#bal")), start, start * 0.03, "cash after selling everything"); near(money(await h.text("#total")), money(await h.text("#bal")), 5, "nothing else left")
 }
 async function seller(h) {
-  const { page } = h; await h.open("#/trade/CRWV"); await h.funds(); await page.click("#side button:has-text('Sell')"); await page.fill("#size", "10000"); await page.click("#go"); await h.said("Order placed"); await h.said("Order filled: CRWV", SLOW)
-  await page.click("#table button:has-text('Manage')"); await page.fill("#mtp", "150"); await page.fill("#msl", "900"); await page.click("#mset"); await h.said("stop loss set"); await page.click("#list button:has-text('Orders')"); await h.has("#table", "Stop loss")
-  await page.click("#list button:has-text('Positions')"); await page.click("#table button:has-text('Close')"); await h.said("Closing at the next price"); await h.said("Position closed", SLOW); await h.has("#table", "No positions"); await page.click("#list button:has-text('Orders')"); await h.has("#table", "No open orders")
+  const { page } = h; await h.open("#/trade/CRWV"); await h.funds(); await page.click("#side button:has-text('Sell')"); await page.fill("#size", "10000"); await page.click("#go"); await h.said("Order placed"); await h.said("Order filled: CoreWeave", SLOW)
+  await page.click("#table button:has-text('Manage')"); await page.fill("#mtp", "1.5"); await page.fill("#msl", "9"); await page.click("#mset"); await h.said("stop loss set"); await h.has("#orders", "Stop loss")
+  await page.click("#table button:has-text('Close')"); await h.said("Closing at the next price"); await h.said("Position closed", SLOW); await page.waitForFunction(() => !document.querySelector("#table").textContent && !document.querySelector("#orders").textContent, null, { timeout: SLOW })
 }
 
 async function main() {

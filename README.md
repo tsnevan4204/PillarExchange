@@ -19,12 +19,12 @@ npm run demo
 Open http://localhost:5173 and press **Use test account**. A new price arrives every 20 seconds. At print 6, about two
 minutes in, Oracle's credit spread widens by 100bp.
 
-1. **Bonds**: get test USDC, then buy Oracle bonds. The order fills at the next price.
-2. **Hedge with protection**: the app sizes the trade for you. When the spread jumps, the bonds lose and the hedge gains.
-3. **Trade**: sell protection instead, and earn the premium.
+1. Press **Get $100,000 test money**, choose Oracle's **Bonds**, and buy. The order fills at the next price.
+2. Press **Protect** next to what you hold: the app sizes the hedge. When the spread jumps, the bonds lose and the hedge gains.
+3. **Sell protection** instead, and earn the premium. Leverage and limit orders are under the line that reads "2x · Next price".
 4. **Manage** a position: close part of it, change its margin, or set a take profit and stop loss.
 5. **Pool**: deposit USDC to back the trades that buyers and sellers don't match.
-6. **Portfolio** shows what a wider spread would cost you after your hedges, and **Feeds** lists every onchain price.
+6. **Portfolio** shows what a wider spread would cost you after your hedges. **Price feeds**, at the foot of every page, lists every onchain price.
 7. **Default**: act one out from another terminal, with `halt` first and then `settle` (40% recovery).
 
 ```bash
@@ -57,7 +57,7 @@ The two live tests need the publisher and keeper running, and a little test AVAX
 | Feed registry | [`0x7a9e74262b0172275c2E18927B118f664c5644f6`](https://testnet.snowtrace.io/address/0x7a9e74262b0172275c2E18927B118f664c5644f6) |
 | Test USDC | [`0x15A9190fFC1C8E0C07A7323c9e99A6013AF51C11`](https://testnet.snowtrace.io/address/0x15A9190fFC1C8E0C07A7323c9e99A6013AF51C11) |
 
-Every other address is in `app/public/deployment.json`, and each feed's is on the app's Feeds page. Serve `app/public` from
+Every other address is in `app/public/deployment.json`, and each feed's is on the app's Price feeds page. Serve `app/public` from
 any static server and connect a wallet that holds some test AVAX:
 
 ```bash
