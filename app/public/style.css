@@ -149,3 +149,4 @@ details[open]>summary::after{transform:rotate(-135deg) translate(-2px,-2px)}
 }
 @media (prefers-reduced-motion:no-preference){.btn,.bar nav a{transition:background .12s,color .12s}}
 .guest .own{display:none}.row.keep{flex-direction:row;align-items:center;justify-content:space-between}
+#manage>.box{margin-bottom:28px}
