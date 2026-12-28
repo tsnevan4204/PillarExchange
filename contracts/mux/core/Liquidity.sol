@@ -6,6 +6,9 @@ import "@openzeppelin/contracts-upgradeable/token/ERC20/utils/SafeERC20Upgradeab
 import "./Market.sol";
 
 contract Liquidity is Market {
+    uint96 internal constant LOCKED_LP = 1e18;
+    address internal constant LOCKED_LP_HOLDER = 0x000000000000000000000000000000000000dEaD;
+
     using LibAsset for Asset;
     using LibMath for uint256;
     using SafeERC20Upgradeable for IERC20Upgradeable;
@@ -45,6 +48,13 @@ contract Liquidity is Market {
         usdc.spotLiquidity += wadAmount;
         uint96 net = wadAmount - uint256(wadAmount).rmul(_storage.liquidityFeeRate).safeUint96();
         lpAmount = uint256(net).wdiv(price).safeUint96();
+        if (_lpSupply() == 0) {
+            // One token stays in circulation for good. Otherwise the only LP could send nearly all of theirs to the pool,
+            // which would push the price of the rest beyond what the pool can store and block every deposit.
+            require(lpAmount > LOCKED_LP, "MIN"); // below the MINimum first deposit
+            lpAmount -= LOCKED_LP;
+            IERC20Upgradeable(_storage.lpToken).safeTransfer(LOCKED_LP_HOLDER, LOCKED_LP);
+        }
         IERC20Upgradeable(_storage.lpToken).safeTransfer(trader, lpAmount);
         emit AddLiquidity(trader, wadAmount, price, lpAmount);
         _updateSequence();

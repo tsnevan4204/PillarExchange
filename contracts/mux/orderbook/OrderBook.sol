@@ -144,6 +144,10 @@ contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
         bytes32[3] memory orderData = _take(orderId, OrderType.PositionOrder);
         PositionOrder memory order = orderData.decodePositionOrder();
         require(_blockTimestamp() <= _positionOrderDeadline(order), "EXP"); // EXPired
+        // An order without enough margin must not wait, and then be switched on by a deposit once its owner knows more than
+        // the last price does. So a deposit counts as placing the order again: it needs a newer price.
+        uint32 fundedAt = _storage.fundedAt[order.subAccountId];
+        if (fundedAt > order.placeOrderTime) order.placeOrderTime = fundedAt;
         uint96 tradingPrice;
         if (order.isOpenPosition()) {
             tradingPrice = LibOrderBook.fillOpenPositionOrder(_storage, _blockTimestamp(), orderId, order);
@@ -257,6 +261,7 @@ contract OrderBook is Storage, Admin, ReentrancyGuardUpgradeable {
         require(collateralAmount != 0, "C=0"); // Collateral Is Zero
         LibOrderBook._usdc(_storage).safeTransferFrom(_msgSender(), address(_storage.pool), collateralAmount);
         _storage.pool.depositCollateral(subAccountId, collateralAmount);
+        _storage.fundedAt[subAccountId] = _blockTimestamp();
     }
 
     /**

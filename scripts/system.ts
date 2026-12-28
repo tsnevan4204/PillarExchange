@@ -122,7 +122,7 @@ export async function deployPerps(
   await sent(orderBook.initialize(pool.address, lpToken.address))
   await sent(lpToken.transfer(pool.address, await lpToken.balanceOf(deployer.address)))
   await sent(orderBook.addBroker(o.broker ?? deployer.address))
-  await sent(orderBook.setOrderTimeout(86400, 30 * 86400, 300))
+  await sent(orderBook.setOrderTimeout(4 * 86400, 30 * 86400, 300)) // long enough for an order placed before a holiday weekend
   await sent(pool.setNumbers(100, 20000)) // 0.1% to add or remove liquidity; one default may cost 20% of the pool
   await sent(pool.addAsset(ethers.utils.formatBytes32String("USDC"), 6, usdc.address))
   for (const [i, m] of markets.entries()) {

@@ -5,6 +5,7 @@ import { join } from "path"
 
 export type Deployment = {
   name: string; chainId: number; rpc: string; explorer: string | null; block: number
+  logsRpc?: string // for searching events, where `rpc` allows only short ranges
   printEvery: number // seconds between prints
   issuers: string[]
   registry: string; usdc: string; venue: string; reader: string; pool: string; orderBook: string; lpToken: string

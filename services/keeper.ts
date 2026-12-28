@@ -1,6 +1,6 @@
 // Fills orders, settles baskets, liquidates and pays out settled markets. It decides when, never at what price:
 // the contracts read prices from the feeds themselves.
-import { BigNumber } from "ethers"
+import { BigNumber, providers } from "ethers"
 import { Deployment, System } from "./deployment"
 const { decode, parseSub } = require("../app/public/orders.js")
 
@@ -11,16 +11,36 @@ export function reason(e: any): string {
   return m ? m[1].trim() : String(e?.reason ?? e?.message ?? e).slice(0, 120)
 }
 
-const LOG_RANGE = 2000 // public Avalanche nodes refuse wider log queries
+const LOG_RANGE = 10000 // the most blocks to search at once
 const RESCAN = 100
+const AT_ONCE = 20
 
 export class Keeper {
   private owners = new Set<string>()
   private scanned: number
+  private logs?: providers.Provider
   private firstPending: Record<string, number> = {}
   private lastWhy = new Map<string, string>()
 
-  constructor(private d: Deployment, private sys: System, private log = (_: string) => {}) { this.scanned = d.block - 1 }
+  constructor(private d: Deployment, private sys: System, private log = (_: string) => {}) { this.scanned = d.block - 1; if (d.logsRpc) this.logs = new providers.StaticJsonRpcProvider(d.logsRpc, d.chainId) }
+
+  /** Try many calls at once without sending anything, so a flood of orders that can't fill doesn't hold up the others. */
+  private async possible<T extends { what: string; c: any; method: string; args: any[] }>(jobs: T[]): Promise<T[]> {
+    const good: T[] = []
+    for (let i = 0; i < jobs.length; i += AT_ONCE) {
+      const part = jobs.slice(i, i + AT_ONCE)
+      const ok = await Promise.all(part.map((j) => j.c.callStatic[j.method](...j.args).then(() => true, (e: any) => { this.refused(j.what, e); return false })))
+      good.push(...part.filter((_, k) => ok[k]))
+    }
+    return good
+  }
+
+  private refused(what: string, e: any) {
+    const why = reason(e)
+    // waiting for a price or a limit is normal. say anything else once
+    if (!/^(OLD|LMT)$/.test(why) && this.lastWhy.get(what) !== why) this.log(`${what}: not possible yet (${why})`)
+    this.lastWhy.set(what, why)
+  }
 
   private async attempt(what: string, c: any, method: string, args: any[]): Promise<boolean> {
     try {
@@ -29,15 +49,12 @@ export class Keeper {
       this.lastWhy.delete(what); this.log(what)
       return true
     } catch (e) {
-      const why = reason(e)
-      // waiting for a price or a limit is normal. say anything else once
-      if (!/^(OLD|LMT)$/.test(why) && this.lastWhy.get(what) !== why) this.log(`${what}: not possible yet (${why})`)
-      this.lastWhy.set(what, why)
+      this.refused(what, e)
       return false
     }
   }
 
-  async fillOrders(): Promise<number> {
+  async fillOrders(lpToo = true): Promise<number> {
     const { book } = this.sys, list: any[] = []
     for (let i = 0; ; i += 100) {
       const r = await book.getOrders(i, i + 100)
@@ -46,13 +63,14 @@ export class Keeper {
     }
     list.sort((a, b) => a.id - b.id) // first come, first filled
     const now = (await book.provider.getBlock("latest")).timestamp, timeout = await book.marketOrderTimeout()
-    let n = 0
-    for (const o of list) {
+    const jobs = list.filter((o) => lpToo || o.type !== "liquidity").map((o) => {
       const life = o.type === "position" && !o.isMarket ? o.expires : timeout
-      if (o.type !== "liquidity" && now > o.placedAt + life) { await this.attempt(`expired order ${o.id} cancelled`, book, "cancelOrder", [o.id]); continue }
+      if (o.type !== "liquidity" && now > o.placedAt + life) return { what: `expired order ${o.id} cancelled`, c: book, method: "cancelOrder", args: [o.id], fill: false }
       const method = { position: "fillPositionOrder", liquidity: "fillLiquidityOrder", withdrawal: "fillWithdrawalOrder" }[o.type as string]!
-      if (await this.attempt(`${o.type} order ${o.id} filled`, book, method, [o.id])) n++
-    }
+      return { what: `${o.type} order ${o.id} filled`, c: book, method, args: [o.id], fill: true }
+    })
+    let n = 0
+    for (const j of await this.possible(jobs)) if ((await this.attempt(j.what, j.c, j.method, j.args)) && j.fill) n++
     return n
   }
 
@@ -74,7 +92,7 @@ export class Keeper {
 
   /** Everyone who has ever put up collateral, from the pool's events. */
   private async findOwners() {
-    const { pool } = this.sys, last = await pool.provider.getBlockNumber()
+    const pool = this.logs ? this.sys.pool.connect(this.logs) : this.sys.pool, last = await pool.provider.getBlockNumber()
     // public nodes sit behind a load balancer, and one may be behind another: read recent blocks again every time
     this.scanned = Math.max(this.d.block - 1, Math.min(this.scanned, last) - RESCAN)
     while (this.scanned < last) {
@@ -105,6 +123,17 @@ export class Keeper {
 
   /** Liquidations go first, so that new orders meet a sound pool. */
   async tick(): Promise<number> {
-    return (await this.checkPositions()) + (await this.fillOrders()) + (await this.settleBaskets())
+    let n = 0, failed: any
+    // one job failing, such as a node refusing a search, must not stop the others
+    for (const job of [
+      () => this.checkPositions(),
+      // until bankrupt positions are liquidated the pool looks richer than it is, so no LP may leave
+      () => this.fillOrders(!failed),
+      () => this.settleBaskets(),
+    ]) {
+      try { n += await job() } catch (e) { failed ??= e }
+    }
+    if (failed) throw failed
+    return n
   }
 }

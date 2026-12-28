@@ -13,6 +13,7 @@
     "e2e": "node e2e/run.js",
     "e2e:fuji": "node e2e/fuji.js",
     "keys": "ts-node -T scripts/keys.ts",
+    "check:fuji": "ts-node -T scripts/check.ts",
     "rehearse": "ts-node -T scripts/rehearse.ts",
     "deploy:fuji": "bash scripts/fuji.sh",
     "verify:fuji": "hardhat run scripts/verify.ts --network fuji"

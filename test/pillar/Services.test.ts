@@ -106,7 +106,22 @@ describe("Publisher and keeper", () => {
   it("says once why an order can't fill, and clears it when it expires", async () => {
     await sent(u.book.placePositionOrder(subAccount(S[4].address, 1, true), usd(10), e18(100), 0, MKT, 0, NO)); await step()
     await keeper.tick(); await keeper.tick(); expect(logs.filter((l) => l.includes("!IM")).length).to.equal(1)
-    await warp(86500); await keeper.tick(); expect(await p.orderBook.getOrderCount()).to.equal(0)
+    await warp(4 * 86400 + 100); await keeper.tick(); expect(await p.orderBook.getOrderCount()).to.equal(0)
+  })
+
+  it("300 orders that can't fill don't hold up a real one", async () => {
+    const nonce = await S[4].getTransactionCount()
+    await Promise.all([...Array(300)].map((_, i) => u.book.placePositionOrder(subAccount(S[4].address, 1 + (i % 3), true), 0, e18(1), 0, MKT, 0, NO, { nonce: i + nonce })))
+    const lp = as(S[5]), sub = subAccount(S[5].address, 2, true); await sent(lp.book.placePositionOrder(sub, usd(3000), e18(100), 0, MKT, 0, NO)); await step()
+    const t = Date.now(); expect(await keeper.tick()).to.equal(1); expect(num((await p.pool.getSubAccount(sub)).size)).to.equal(100); expect(Date.now() - t).to.be.lessThan(15_000)
+  })
+
+  it("if positions can't be checked, orders still fill but no LP leaves", async () => {
+    const lp = as(S[5]), sub = subAccount(S[4].address, 2, true); await sent(p.lpToken.connect(S[5]).approve(d.orderBook, ethers.constants.MaxUint256))
+    await sent(lp.book.placeLiquidityOrder(e18(1000), false)); await sent(u.book.placePositionOrder(sub, usd(3000), e18(100), 0, MKT, 0, NO)); await step()
+    const real = keeper.checkPositions; keeper.checkPositions = async () => { throw new Error("node down") }
+    let said = ""; await keeper.tick().catch((e) => { said = e.message }); expect(said).to.equal("node down")
+    expect(num((await p.pool.getSubAccount(sub)).size)).to.equal(100); expect(await p.orderBook.getOrderCount()).to.equal(1); keeper.checkPositions = real; await keeper.tick(); expect(await p.orderBook.getOrderCount()).to.equal(0)
   })
 
   it("packed orders decode to what was placed", async () => {

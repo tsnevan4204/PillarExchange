@@ -214,7 +214,7 @@ describe("Credit protection perps", () => {
       await f.book.connect(f.lp).cancelOrder(await f.lastId()); near((await f.bal(f.lp)) - l, 500, 1e-6)
     })
     it("expired orders can't fill, and the keeper can clear them", async () => {
-      const b = await f.bal(f.buyer), n = await f.place(f.buyer, true, 10, { collateral: 200 }); await warp(86401); await f.again()
+      const b = await f.bal(f.buyer), n = await f.place(f.buyer, true, 10, { collateral: 200 }); await warp(4 * 86400 + 60); await f.again()
       await expect(f.fill(n)).to.be.revertedWith("EXP"); await f.book.connect(f.broker).cancelOrder(n); expect(await f.bal(f.buyer)).to.equal(b)
     })
     it("only the owner places orders and only a keeper fills them", async () => {
@@ -264,8 +264,8 @@ describe("Credit protection perps", () => {
       await f.removeLp(f.lp, all.div(20)); await f.close(f.buyer, true, 3000); await f.removeLp(f.lp, all.div(2)); await conserve()
     })
     it("the last LP can leave, and the pool starts again", async () => {
-      await f.removeLp(f.lp, await f.lpToken.balanceOf(f.lp.address)); expect((await f.pool.getPool()).lpSupply).to.equal(0)
-      await f.addLp(f.third, 1000); expect(num(await f.lpToken.balanceOf(f.third.address))).to.be.closeTo(999, 0.001)
+      await f.removeLp(f.lp, await f.lpToken.balanceOf(f.lp.address)); expect((await f.pool.getPool()).lpSupply).to.equal(e18(1)) // the locked token
+      await f.addLp(f.third, 1000); near(num(await f.lpToken.balanceOf(f.third.address)) * (await f.books()).price, 999, 1)
     })
     it("trading fees go to the vault, not the LPs", async () => {
       const v = (await f.books()).value; await f.open(f.buyer, true, 100, 2000); near((await f.books()).value, v, 0.01)

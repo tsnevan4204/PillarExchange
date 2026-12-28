@@ -21,6 +21,7 @@ const Chain = {
     if (!d) throw new Error("not deployed")
     this.d = d; this.abi = abi
     this.rpc = new providers.StaticJsonRpcProvider(d.rpc, d.chainId)
+    this.logs = d.logsRpc ? new providers.StaticJsonRpcProvider(d.logsRpc, d.chainId) : this.rpc
     this.c = this.contracts(this.rpc)
   },
   contracts(on) {
@@ -149,12 +150,12 @@ const Chain = {
     }
   },
 
-  /** This account's trades, newest first. Public nodes only search recent blocks. */
+  /** This account's trades, newest first. Public nodes limit how far back one search can look. */
   async activity() {
     const { pool } = this.c, me = this.me; if (!me) return []
     const names = ["OpenPosition", "ClosePosition", "Liquidate", "SettlePosition"], topics = [names.map((x) => pool.interface.getEventTopic(x)), utils.hexZeroPad(me, 32)]
     const last = this.s.block, parts = []
-    for (let to = last; to >= this.d.block && parts.length < 8; to -= 2000) parts.unshift(this.rpc.getLogs({ address: pool.address, fromBlock: Math.max(this.d.block, to - 1999), toBlock: to, topics }))
+    for (let to = last; to >= this.d.block && parts.length < 8; to -= 20000) parts.unshift(this.logs.getLogs({ address: pool.address, fromBlock: Math.max(this.d.block, to - 19999), toBlock: to, topics }))
     const logs = (await Promise.all(parts)).flat()
     return logs.map((l) => {
       const e = pool.interface.parseLog(l), a = e.args.args

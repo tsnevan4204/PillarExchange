@@ -29,6 +29,7 @@ struct OrderBookStorage {
     mapping(uint64 => PositionOrderExtra) positionOrderExtras; // more strategy params for a position order
     mapping(bytes32 => EnumerableSetUpgradeable.UintSet) activatedTpslOrders;
     mapping(uint8 => uint96) lotSizes; // assetId => lotSize
+    mapping(bytes32 => uint32) fundedAt; // subAccountId => when its owner last added collateral directly
 }
 
 //                                  160        152       144         120        96   72   64               8        0

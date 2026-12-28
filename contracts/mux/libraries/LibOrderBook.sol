@@ -216,6 +216,10 @@ library LibOrderBook {
         uint64 orderId,
         PositionOrder memory order
     ) external returns (uint96 tradingPrice) {
+        // a take profit or stop loss closes what is left, if part of the position was closed after it was placed
+        if (_storage.activatedTpslOrders[order.subAccountId].contains(uint256(orderId))) {
+            order.size = LibMath.min(order.size, _storage.pool.getSubAccount(order.subAccountId).size);
+        }
         tradingPrice = _storage.pool.closePosition(order.subAccountId, order.size, order.placeOrderTime);
         // auto withdraw
         if (order.collateral > 0) {

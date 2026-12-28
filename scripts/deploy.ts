@@ -10,9 +10,9 @@ import { APP, Deployment } from "../services/deployment"
 import { writeAbi } from "./abi"
 import { deployAll, handOver, made, sent } from "./system"
 
-const NETWORKS: Record<number, { name: string; rpc: string; explorer: string | null }> = {
+const NETWORKS: Record<number, { name: string; rpc: string; logsRpc?: string; explorer: string | null }> = {
   31337: { name: "Local chain", rpc: "http://127.0.0.1:8545", explorer: null },
-  43113: { name: "Avalanche Fuji", rpc: "https://api.avax-test.network/ext/bc/C/rpc", explorer: "https://testnet.snowtrace.io" },
+  43113: { name: "Avalanche Fuji", rpc: "https://api.avax-test.network/ext/bc/C/rpc", logsRpc: "https://avalanche-fuji-c-chain-rpc.publicnode.com", explorer: "https://testnet.snowtrace.io" },
 }
 
 async function main() {
@@ -23,10 +23,11 @@ async function main() {
     if (env[k] && !ethers.utils.isAddress(env[k]!)) throw new Error(`${k} is not an address`)
   }
   const block = await ethers.provider.getBlockNumber(), before = await deployer.getBalance()
-  const p = await deployAll({ log: (s) => console.log(" ", s), publisher: env.PILLAR_PUBLISHER, confirmer: env.PILLAR_CONFIRMER, keeper: env.PILLAR_KEEPER })
+  // a stolen publisher key could walk a price past its limit in many small prints, so they can't follow each other at once
+  const p = await deployAll({ minInterval: chainId === 31337 ? 0 : 30, log: (s) => console.log(" ", s), publisher: env.PILLAR_PUBLISHER, confirmer: env.PILLAR_CONFIRMER, keeper: env.PILLAR_KEEPER })
   if (env.PILLAR_OWNER) { await handOver(p, env.PILLAR_OWNER); console.log("  handed over; the owner must now call takeOwnership() on the pool and the order book") }
   const d: Deployment = {
-    ...net, rpc: env.PILLAR_RPC || net.rpc, chainId, block, printEvery: Number(env.PILLAR_PRINT_EVERY || 600), issuers: p.issuers,
+    ...net, ...(env.PILLAR_RPC ? { rpc: env.PILLAR_RPC, logsRpc: undefined } : {}), chainId, block, printEvery: Number(env.PILLAR_PRINT_EVERY || 600), issuers: p.issuers,
     registry: p.registry.address, usdc: p.usdc.address, venue: p.venue.address, reader: p.reader.address, pool: p.pool.address,
     orderBook: p.orderBook.address, lpToken: p.lpToken.address, keeper: env.PILLAR_KEEPER || me, feeds: p.feeds, bonds: p.bonds, baskets: p.baskets,
   }
