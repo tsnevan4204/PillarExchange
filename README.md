@@ -52,10 +52,10 @@ The two live tests need the publisher and keeper running, and a little test AVAX
 
 | Contract | Address |
 |---|---|
-| Liquidity pool | [`0x6c13Df97f142198c7d0B56c7afe85D88C1D146A1`](https://testnet.snowtrace.io/address/0x6c13Df97f142198c7d0B56c7afe85D88C1D146A1) |
-| Order book | [`0x455caD5A8FD314F565d29278d8A488C6C4f15B13`](https://testnet.snowtrace.io/address/0x455caD5A8FD314F565d29278d8A488C6C4f15B13) |
-| Feed registry | [`0x7a9e74262b0172275c2E18927B118f664c5644f6`](https://testnet.snowtrace.io/address/0x7a9e74262b0172275c2E18927B118f664c5644f6) |
-| Test USDC | [`0x15A9190fFC1C8E0C07A7323c9e99A6013AF51C11`](https://testnet.snowtrace.io/address/0x15A9190fFC1C8E0C07A7323c9e99A6013AF51C11) |
+| Liquidity pool | [`0x01E1fD9C53f3fe17190355D7f165982902e0684c`](https://testnet.snowtrace.io/address/0x01E1fD9C53f3fe17190355D7f165982902e0684c) |
+| Order book | [`0xb5AdC41aFEC52Dd8F45C0791Ded721E0D9F3dc0F`](https://testnet.snowtrace.io/address/0xb5AdC41aFEC52Dd8F45C0791Ded721E0D9F3dc0F) |
+| Feed registry | [`0x5B68fd32bdEC8185664c75959803b6f58a8734AF`](https://testnet.snowtrace.io/address/0x5B68fd32bdEC8185664c75959803b6f58a8734AF) |
+| Test USDC | [`0xA467489d8F4cBC7A028C8d278B031e71Dbad05f3`](https://testnet.snowtrace.io/address/0xA467489d8F4cBC7A028C8d278B031e71Dbad05f3) |
 
 Every other address is in `app/public/deployment.json`, and each feed's is on the app's Price feeds page. Serve `app/public` from
 any static server and connect a wallet that holds some test AVAX:
