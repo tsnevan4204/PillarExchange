@@ -5,13 +5,13 @@ import { existsSync, readFileSync, writeFileSync } from "fs"
 import { join } from "path"
 import assert from "assert"
 import { BigNumber, Contract, providers, utils, Wallet } from "ethers"
-import { APP, connect, loadDeployment, System } from "../services/deployment"
+import { APP, connect, loadDeployment, System, thrifty } from "../services/deployment"
 import { reason } from "../services/keeper"
 const { decode, FLAGS, subAccount } = require("../app/public/orders.js")
 
 const LOCAL = join(__dirname, "..", ".local"), FILE = join(LOCAL, "test-keys.json"), E18 = BigNumber.from(10).pow(18)
 const NAMES = ["lp1", "lp2", "lp3", "holder", "friend", "buyer", "seller", "limiter", "stopper", "both", "margin", "outsider"]
-const d = loadDeployment(), rpc = new providers.StaticJsonRpcProvider(d.rpc, d.chainId); rpc.pollingInterval = 1500
+const d = loadDeployment(), rpc = thrifty(new providers.StaticJsonRpcProvider(d.rpc, d.chainId)); rpc.pollingInterval = 1500
 const saved = existsSync(FILE) ? JSON.parse(readFileSync(FILE, "utf8")) : {}
 for (const k of NAMES) saved[k] ??= Wallet.createRandom().privateKey
 writeFileSync(FILE, JSON.stringify(saved, null, 1), { mode: 0o600 })

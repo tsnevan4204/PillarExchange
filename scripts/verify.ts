@@ -4,7 +4,8 @@ import { readFileSync } from "fs"
 import { join } from "path"
 
 const API = "https://api.routescan.io/v2/network/testnet/evm/43113/etherscan/api?module=contract&action=getsourcecode&address="
-const published = async (a: string) => !!(await (await fetch(API + a)).json()).result?.[0]?.SourceCode
+// the time in the address gets past a cache that remembers "not yet"
+const published = async (a: string) => !!(await (await fetch(API + a + "&t=" + Date.now())).json()).result?.[0]?.SourceCode
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 async function main() {

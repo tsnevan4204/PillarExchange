@@ -13,6 +13,7 @@ const Chain = {
   d: null, abi: null, hist: {}, rpc: null, c: {}, me: null, signer: null, wrongChain: false,
   mined: 0, // the block of this account's last transaction
   s: null, // last snapshot of the chain
+  fresh: [], // orders sent since the last read, which may fill before the next one
   cancelled: new Set(), listeners: [], prints: {},
 
   async load() {
@@ -27,7 +28,7 @@ const Chain = {
   },
   contracts(on) {
     const d = this.d, at = (k, a) => new Contract(a, this.abi[k], on), out = {
-      reader: at("Reader", d.reader), pool: at("LiquidityPool", d.pool), book: at("OrderBook", d.orderBook), usdc: at("MockUSDC", d.usdc),
+      registry: at("PillarFeedRegistry", d.registry), reader: at("Reader", d.reader), pool: at("LiquidityPool", d.pool), book: at("OrderBook", d.orderBook), usdc: at("MockUSDC", d.usdc),
       lp: at("ERC20", d.lpToken), venue: at("MockBondVenue", d.venue), feeds: {}, vaults: {}, tokens: {}, bonds: {} }
     for (const f in d.feeds) out.feeds[f] = at("PillarFeed", d.feeds[f])
     for (const b in d.bonds) out.bonds[b] = at("ERC20", d.bonds[b])
@@ -122,7 +123,7 @@ const Chain = {
     }
     if (this.me !== me) return
     this.s = s
-    if (me && old?.me === me) this.announce(old, s)
+    if (me && old?.me === me) this.announce(old, s, this.fresh.splice(0))
     s.me = me
     this.listeners.forEach((f) => f())
   },
@@ -144,15 +145,18 @@ const Chain = {
     catch (e) { return ORDER_WAITS[code(e)] || explain(e) }
   },
 
-  announce(old, s) {
-    const open = new Set(s.orders.map((o) => o.id))
-    for (const o of old.orders) if (!open.has(o.id) && !this.cancelled.has(o.id)) {
-      toast(o.type === "position" ? `${o.isOpen ? "Order filled" : "Position closed"}: ${o.t} at ${fmt(s.issuers[o.t].mark, 3)}` : o.type === "liquidity" ? (o.isAdding ? "Deposit added to the pool" : "Withdrawal paid") : "Margin withdrawn")
+  announce(old, s, fresh) {
+    const open = new Set(s.orders.map((o) => o.id)), known = new Set(old.orders.map((o) => o.id)), say = new Set() // a take profit and its stop loss end together
+    const was = [...old.orders, ...fresh.filter((o) => o.type !== "basket" && !known.has(o.id))], baskets = [...old.basketOrders, ...fresh.filter((o) => o.type === "basket" && !old.basketOrders.some((x) => x.t === o.t && x.id === o.id))]
+    for (const o of was) if (!open.has(o.id) && !this.cancelled.has(o.id)) {
+      const late = o.type !== "liquidity" && s.time > o.placedAt + (o.type === "position" && !o.isMarket ? o.expires : 4 * 86400)
+      say.add(late ? "An order expired without filling" : o.type === "position" ? `${o.isOpen ? "Order filled" : "Position closed"}: ${o.t} at ${fmt(s.issuers[o.t].mark, 3)}` : o.type === "liquidity" ? (o.isAdding ? "Deposit added to the pool" : "Withdrawal paid") : "Margin withdrawn")
     }
+    say.forEach((x) => toast(x))
     for (const p of old.positions) if (p.size && s.issuers[p.t].state === "Settled" && !s.positions.some((x) => x.t === p.t && x.isLong === p.isLong && x.size)) {
       toast(`${p.t} protection paid out`)
     }
-    for (const o of old.basketOrders) if (o.state === 1) {
+    for (const o of baskets) if (o.state === 1) {
       const now = s.basketOrders.find((x) => x.t === o.t && x.id === o.id)
       if (now?.state === 2) toast(o.isBuy ? `Bought ${fmt(now.result, 2)} p${o.t}` : `Redeemed ${fmt(o.amount, 2)} p${o.t} for ${usd(now.result)}`)
     }
@@ -217,14 +221,38 @@ const Chain = {
     }
     const tx = await c[method](...args, { gasLimit }), r = await this.rpc.waitForTransaction(tx.hash, 1, 120000)
     if (!r.status) throw new Error("The transaction failed.")
-    this.mined = Math.max(this.mined, r.blockNumber)
+    this.mined = Math.max(this.mined, r.blockNumber); this.remember(contract, r)
     return r
+  },
+  /** Note the orders in a receipt, so that one filled before the next read is still announced. */
+  remember(c, r) {
+    for (const l of r.logs) {
+      if (l.address !== c.address) continue
+      let e; try { e = c.interface.parseLog(l) } catch (z) { continue }
+      const a = e.args, placedAt = this.s.time, t = a.subAccountId && this.d.issuers[PillarOrders.parseSub(a.subAccountId).market - 1]
+      if (e.name === "NewPositionOrder") this.fresh.push({ id: a.orderId.toNumber(), type: "position", t, placedAt, isOpen: !!(a.flags & FLAGS.OPEN), isMarket: !!(a.flags & FLAGS.MARKET), expires: a.deadline - placedAt }) // like decode(): how long it lasts
+      if (e.name === "NewLiquidityOrder") this.fresh.push({ id: a.orderId.toNumber(), type: "liquidity", isAdding: a.isAdding })
+      if (e.name === "NewWithdrawalOrder") this.fresh.push({ id: a.orderId.toNumber(), type: "withdrawal", t, placedAt })
+      if (e.name === "OrderPlaced") this.fresh.push({ id: a.id.toNumber(), type: "basket", t: Object.keys(this.c.vaults).find((k) => this.c.vaults[k].address === c.address), state: 1, isBuy: a.isBuy, amount: n(a.amount, a.isBuy ? 6 : 18) })
+    }
   },
   /** Allow exactly this amount, only if it isn't allowed already. */
   async allow(token, spender, amount) {
     if ((await token.allowance(this.me, spender)).lt(amount)) await this.send(token, "approve", [spender, amount])
   },
 
+  /** Let an address post prices or fill orders, or stop it. Skips what is already so. Returns how many transactions it took. */
+  async service(role, who, allow) {
+    const { registry, vaults, book } = this.c; let sent = 0
+    if (role === "keeper") {
+      if (await book.brokers(who) !== allow) { await this.send(book, allow ? "addBroker" : "removeBroker", [who]); sent++ }
+      return sent
+    }
+    for (const [c, r] of [[registry, await registry.PUBLISHER_ROLE()], ...(await Promise.all(Object.values(vaults).map(async (v) => [v, await v.REBALANCER_ROLE()])))]) {
+      if (await c.hasRole(r, who) !== allow) { await this.send(c, allow ? "grantRole" : "revokeRole", [r, who]); sent++ }
+    }
+    return sent
+  },
   setState(id, step, recovery) { return this.send(this.c.pool, step + "Market", step === "settle" ? [id, Math.round(recovery * 1000)] : [id]) },
   faucet() { return this.send(this.c.usdc, "faucet", []) },
   async buyBasket(t, dollars) { const v = this.c.vaults[t], a = raw(dollars, 6); await this.allow(this.c.usdc, v.address, a); return this.send(v, "placeBuy", [a]) },
@@ -256,7 +284,7 @@ const Chain = {
 const NONE = { tpPrice: 0, slPrice: 0, tpslDeadline: 0 }
 
 // ------------------------------------------------------------------ what went wrong, in words
-const ORDER_WAITS = { OLD: "Waiting for the next price", LMT: "Waiting for your limit" }
+const ORDER_WAITS = { OLD: "Waiting for the next price", LMT: "Waiting for your limit", BKR: "Waiting to be filled" }
 const MESSAGES = {
   "A>S": "The position is now smaller than this order.", "C<W": "There isn't that much margin.", TMO: "This position has too many exit orders.", "bond price not tradable": "The bond's price is too old to trade on.",
   FEE: "Not enough margin for this order.", "!IM": "Not enough margin for this size at the current price.", "!MM": "This would leave too little margin.", "M=0": "The margin has run out. The position will be liquidated.",

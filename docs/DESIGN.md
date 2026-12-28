@@ -183,9 +183,43 @@ The app offers less than the contracts allow, 8x and 4x, so a price move before 
 
 ### 3.4 Web app
 
-Port the existing Pillar UI (`pillar_app_template.html`) and replace its browser-only state with contract calls. Its
-order book is randomly generated, and this engine has no book, so that panel becomes pool depth, long/short balance and
-the current premium. New screens: LP deposit, faucet, one-click "hedge this basket".
+Static files and `ethers`, no build step and no server. Every number except the pre-launch price history is read from the
+contracts, in one call, so all of a screen comes from the same block.
+
+| Page | What it does |
+|---|---|
+| Home | The three products, live prices, how an order fills |
+| Bonds | Baskets and single bonds; buy, redeem, and what backs each token |
+| Trade | Buy or sell protection at the next price or a limit; what the trade makes or loses at each spread |
+| Portfolio | Everything held, and what a 100bp wider spread would do to it after hedges |
+| Pool | Deposit, withdraw, and what each company's default could cost |
+| Feeds | Every onchain price, its history and its address |
+| Owner (`#/owner`) | Accept ownership; halt, settle or resume a market |
+
+There is no order book: the pool takes the other side at the published price. Take profit and stop loss are two closing
+orders for the position, and the contracts cancel one when the other fills. A next-price order expires after 4 days, long
+enough for a weekend without prices. Public Fuji nodes limit event searches, so the deployment file can name a second node
+(`logsRpc`) that is used only for those.
+
+### 3.5 Attacks tested
+
+`test/pillar/Attacks.test.ts` tries to cheat the exchange, and `Fleet.test.ts` compares 16 wallets trading at random with a
+separate model of what each should own. They found three faults, now fixed:
+
+| Fault | Fix |
+|---|---|
+| Place an order without enough margin, wait for a price worth having, then add the margin and fill at it | Adding margin makes that account's waiting orders wait for a newer price |
+| A stop loss larger than the position, after a partial close, could never fill | It closes what is left |
+| A sole depositor could lock the pool by sending their pool tokens to it | The first deposit locks one pool token for good |
+
+Two weaknesses remain, and both need a decision before real money:
+
+- **Being on both sides of a default.** A seller owes only their margin, and the pool pays the rest. Someone who both buys and
+  sells the same protection pays no net premium, but in a default gains the part beyond the margin: about $40 per $100 at 40%
+  recovery. The 20% limit bounds it. Suggested fix: pay sellers only the share of the premium that matches the loss their
+  margin covers, about a third, and the pool the rest.
+- **Single bonds trade at the last price** against a test dealer, so anyone who knows the next price can profit from it. Real
+  venues would quote instead.
 
 ## 4. Data and legal constraints
 

@@ -45,7 +45,9 @@ export class Keeper {
   private async attempt(what: string, c: any, method: string, args: any[]): Promise<boolean> {
     try {
       await c.callStatic[method](...args)
-      await (await c[method](...args)).wait()
+      // a third more gas than estimated: someone else's transaction can land first and make this one cost more
+      const gasLimit = (await c.estimateGas[method](...args)).mul(4).div(3)
+      await (await c[method](...args, { gasLimit })).wait()
       this.lastWhy.delete(what); this.log(what)
       return true
     } catch (e) {

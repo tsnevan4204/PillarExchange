@@ -94,6 +94,11 @@ const journeys = {
     await h.toast("Deposit added"); await page.waitForFunction(() => /\$4[89],|\$50,/.test(document.querySelector("#stats").textContent)); await h.shot("pool")
     await page.click("#side button:has-text('Withdraw')"); await page.click("#max"); await page.click("#go"); await h.toast("Withdrawal placed"); await h.toast("Withdrawal paid")
     near(money(await h.text("#bal")), 99900, 150, "cash after a round trip")
+    // an order filled before the app next reads the chain is still announced, and one that ran out of time isn't called filled
+    await page.evaluate(() => { window.reads = Chain.refresh; Chain.refresh = async () => {}; window.said = [] }); await page.click("#side button:has-text('Deposit')"); await page.fill("#amt", "1000"); await page.click("#go"); await h.toast("Deposit placed")
+    await page.waitForFunction(async () => (await Chain.c.book.getOrders(0, 300)).orderArray.every((o) => PillarOrders.decode(o).owner !== Chain.me.toLowerCase())); await page.evaluate(() => { Chain.refresh = window.reads })
+    await page.waitForFunction(() => window.said.filter((x) => x.includes("Deposit added")).length === 1)
+    await page.evaluate(() => { const o = { id: 1e9, type: "position", t: "AAPL", placedAt: Chain.s.time, isMarket: true, isOpen: true }; Chain.announce({ orders: [o], basketOrders: [], positions: [] }, { ...Chain.s, orders: [], time: o.placedAt + 5 * 86400 }, []) }); await h.toast("expired without filling")
   },
 
   async "buys one bond, manages a position and sees it all in the portfolio"(h) {
@@ -169,9 +174,14 @@ async function ownerDesk(h) {
   await h.open("#/owner"); await h.waitText("#take", "Connect the owner"); assert(await page.isDisabled("#rows button")); await page.click("#connect"); await page.waitForSelector("#rows button:not([disabled])")
   await press("Apple", "Halt"); await h.toast("Market halted"); await press("Apple", "Resume"); await h.toast("Market resumed")
   await press("Oracle", "Halt"); await page.waitForSelector("#rows tr:has-text('Oracle') button:has-text('Settle')"); await page.fill("#rec", "140"); await press("Oracle", "Settle"); await h.toast("between 0 and 100")
+  
+  // a new machine takes over from the old one
+  const { Wallet } = require("ethers"), fresh = Wallet.createRandom().address, can = () => page.evaluate(async (a) => { const { registry, book, vaults } = Chain.c, v = Object.values(vaults)[2]; return [await registry.hasRole(await registry.PUBLISHER_ROLE(), a), await v.hasRole(await v.REBALANCER_ROLE(), a), await book.brokers(a)].join() }, fresh)
+  await page.fill("#who", "0x123"); await page.click("#allow"); await h.toast("Enter an address"); await page.fill("#who", fresh); await page.click("#allow"); await h.toast("can now post prices"); assert.equal(await can(), "true,true,false")
+  await page.click("#role button:has-text('Keeper')"); await page.click("#allow"); await h.toast("can now fill orders"); assert.equal(await can(), "true,true,true"); await page.click("#remove"); await h.toast("can no longer fill orders"); assert.equal(await can(), "true,true,false")
   await page.fill("#rec", "25"); await press("Oracle", "Settle"); await h.toast("Market settled"); await h.waitText("#rows", "Settled at 175.00"); await h.shot("owner")
 }
-async function outsider(h) { await h.open("#/owner"); await h.page.click("#connect"); await h.waitText("#take", "doesn't own the pool"); assert(await h.page.isDisabled("#rows button")) }
+async function outsider(h) { await h.open("#/owner"); await h.page.click("#connect"); await h.waitText("#take", "doesn't own the pool"); assert(await h.page.isDisabled("#rows button")); assert(await h.page.isDisabled("#allow")) }
 
 async function newOwner(h) {
   const { page } = h, { Contract, providers } = require("ethers"), d = await (await fetch(URL + "deployment.json")).json()

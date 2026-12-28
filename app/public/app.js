@@ -525,7 +525,7 @@ function tradePage(t) {
     put("#stats", [["Credit spread", `${fmt(x.spread, 1)} bp`], ["Last change", `<span>${sgn(x.spreadDay, 1, " bp")}</span>`], ["Protection price", fmt(x.state === "Settled" ? x.settlement : x.mark, 3)], ["Premium", `${fmt(x.premium * 100, 2)}% a year`]].map(([a, b]) => `<div><span class="lbl">${a}</span><b class="num">${b}</b></div>`).join(""))
     const L = x.longs * 100, S = x.shorts * 100, share = L + S ? L / (L + S) * 100 : 0, covered = Math.max(0, L - S)
     put("#depth", `<div class="two"><div><h3>Buyers and sellers</h3><div class="kv"><span>Bought</span><span class="num">${usd(L, 0)}</span></div><div class="kv"><span>Sold</span><span class="num">${usd(S, 0)}</span></div>
-        <div class="meter" role="img" aria-label="${fmt(share, 0)}% bought"><i style="width:${share}%"></i></div><p>${covered ? `The pool covers the other ${usd(covered, 0)}.` : !L && !S ? "No open protection." : S > L ? `Sellers are ahead by ${usd(S - L, 0)}. The pool pays their premium.` : "Balanced."}</p></div>
+        <div class="meter" role="img" aria-label="${fmt(share, 0)}% bought"><i style="width:${share}%"></i></div><p>${covered ? `The pool covers ${S ? "the other" : "all"} ${usd(covered, 0)}.` : !L && !S ? "No open protection." : S > L ? `Sellers are ahead by ${usd(S - L, 0)}. The pool pays their premium.` : "Balanced."}</p></div>
       <div><h3>Pool risk limit</h3><div class="kv"><span>Loss to the pool in a default</span><span class="num">${usd(x.worst, 0)}</span></div><div class="kv"><span>Most it may risk here</span><span class="num">${usd(x.worstLimit, 0)}</span></div>
         <div class="meter" role="img" aria-label="${fmt(x.worst / x.worstLimit * 100, 0)}% of the limit used"><i style="width:${Math.min(100, x.worst / (x.worstLimit || 1) * 100)}%"></i></div><p>There is no order book. The pool takes the other side at the published price, up to this limit.</p></div></div>`)
     account.live(); calc()
@@ -580,11 +580,21 @@ function ownerPage() {
   let rights = null
   $("#app").innerHTML = `<h1>Owner</h1><p class="lead">Halt a market when a company may have defaulted, then settle it at the recovery value or resume it. Settling is final.</p>
     <div class="sec" id="take"></div><div class="box scroll sec"><table><thead><tr><th>Market</th><th>State</th><th>Bought</th><th>Sold</th><th><span>&nbsp;</span></th></tr></thead><tbody id="rows"></tbody></table></div>
-    <label class="field" style="max-width:240px;margin-top:20px"><span class="lbl">Recovery when settling</span><span><input id="rec" inputmode="decimal" autocomplete="off" value="40"><em>%</em></span></label>`
+    <label class="field" style="max-width:240px;margin-top:20px"><span class="lbl">Recovery when settling</span><span><input id="rec" inputmode="decimal" autocomplete="off" value="40"><em>%</em></span></label>
+    <div class="sec" style="max-width:720px"><h2>Publisher and keeper</h2><p class="note" style="margin-bottom:14px">The publisher posts prices and rebalances baskets. The keeper fills orders and liquidates. Allow the address of each machine that runs them, and remove any you no longer use. Allowing a publisher takes up to four transactions.</p>
+    <div class="tabs" id="role" role="group" aria-label="Service"><button data-v="publisher" aria-pressed="true">Publisher</button><button data-v="keeper" aria-pressed="false">Keeper</button></div>
+    <label class="field" style="margin-top:12px"><span class="lbl">Address</span><span><input id="who" autocomplete="off" spellcheck="false" placeholder="0x" style="font-size:15px;font-family:inherit"></span></label>
+    <div class="row" style="justify-content:flex-start;gap:8px"><button class="btn" id="allow">Allow</button><button class="btn" id="remove">Remove</button></div></div>`
+  let role = "publisher"; onTabs("role", (v) => { role = v })
+  for (const allow of [true, false]) $(allow ? "#allow" : "#remove").onclick = (e) => {
+    const who = $("#who").value.trim(); if (!ethers.utils.isAddress(who)) return toast("Enter an address, starting with 0x.", true)
+    act(e.target, () => Chain.service(role, ethers.utils.getAddress(who), allow), `This address ${allow ? "can now" : "can no longer"} ${role === "keeper" ? "fill orders" : "post prices"}`)
+  }
   const load = async () => { rights = Chain.me ? await Chain.rights() : null; view.live() }
   view.live = () => {
     const may = rights?.owner
     put("#take", !Chain.me ? `<p class="alert">Connect the owner's wallet to continue.</p>` : !rights ? "" : rights.waiting.length ? `<div class="alert row"><span>This account can take over ${rights.waiting.length} contract${rights.waiting.length > 1 ? "s" : ""}.</span><button class="btn" id="accept">Accept ownership</button></div>` : may ? "" : `<p class="alert">This account doesn't own the pool.</p>`)
+    for (const b of ["#allow", "#remove"]) if (!$(b).dataset.busy) $(b).disabled = !may
     if ($("#accept")) $("#accept").onclick = (e) => act(e.target, async () => { for (const c of rights.waiting) await Chain.send(c, "takeOwnership", []) }, "Ownership accepted").then(load)
     put("#rows", Object.values(Chain.s.issuers).map((x) => `<tr><td><b>${x.name}</b></td><td>${x.state}${x.state === "Settled" ? ` at ${fmt(x.settlement)}` : ""}</td><td class="num">${usd(x.longs * 100, 0)}</td><td class="num">${usd(x.shorts * 100, 0)}</td>
       <td>${(x.state === "Open" ? [["halt", "Halt"]] : x.state === "Halted" ? [["resume", "Resume"], ["settle", "Settle"]] : []).map(([k, l]) => `<button class="btn small" data-id="${x.id}" data-k="${k}" ${may ? "" : "disabled"}>${l}</button>`).join(" ")}</td></tr>`).join(""))

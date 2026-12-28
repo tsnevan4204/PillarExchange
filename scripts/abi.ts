@@ -4,7 +4,7 @@ import { writeFileSync } from "fs"
 import { APP } from "../services/deployment"
 
 const USED: Record<string, string[] | null> = { // null = everything
-  PillarFeedRegistry: ["publish", "proposeLargeMove", "confirmLargeMove", "feedOf", "feedCount", "LargeMove"],
+  PillarFeedRegistry: ["publish", "proposeLargeMove", "confirmLargeMove", "feedOf", "feedCount", "LargeMove", "PUBLISHER_ROLE", "hasRole", "grantRole", "revokeRole"],
   PillarFeed: ["latestDetail", "latestAnswer", "latestTimestamp", "latestRound", "latestRoundData", "getAnswer", "description"],
   BasketVault: null, LiquidityPool: null, OrderBook: null, Reader: null,
   MockBondVenue: ["quote", "buy", "sell", "halfSpreadBps"],

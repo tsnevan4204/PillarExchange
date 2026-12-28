@@ -7,7 +7,7 @@
 import { readFileSync } from "fs"
 import { join } from "path"
 import { providers, Wallet } from "ethers"
-import { connect, loadDeployment } from "./deployment"
+import { connect, loadDeployment, thrifty } from "./deployment"
 import { Keeper, reason } from "./keeper"
 import { Publisher } from "./publisher"
 import { loadSteps } from "./sim"
@@ -24,7 +24,7 @@ async function loop(name: string, seconds: number, fn: () => Promise<any>) {
 }
 
 export function start() {
-  const d = loadDeployment(), rpc = new providers.StaticJsonRpcProvider(d.rpc, d.chainId)
+  const d = loadDeployment(), rpc = thrifty(new providers.StaticJsonRpcProvider(d.rpc, d.chainId))
   rpc.pollingInterval = d.chainId === 31337 ? 200 : 2000
   const keys = JSON.parse(readFileSync(process.env.PILLAR_KEYS || join(__dirname, "..", ".local", "keys.json"), "utf8"))
   const as = (k: string) => connect(d, new Wallet(keys[k], rpc))

@@ -2,8 +2,7 @@
 
 Corporate bond baskets, credit protection (CDS) perps, and the price feeds behind them, on Avalanche.
 
-Status: working MVP on a local chain, ready to deploy to the Fuji testnet. Bonds, dollars and prices are simulated. Not
-audited. Why it is built this way: [docs/DESIGN.md](docs/DESIGN.md). What is next: [docs/PLAN.md](docs/PLAN.md).
+Status: working MVP, deployed on the Avalanche Fuji testnet. Bonds, dollars and prices are simulated. Not audited. Why it is built this way: [docs/DESIGN.md](docs/DESIGN.md). What is next: [docs/PLAN.md](docs/PLAN.md).
 
 ## Run it
 
@@ -43,7 +42,44 @@ curl -X POST localhost:5173/demo/ORCL/settle
 | `npx hardhat test` | Contracts, publisher and keeper |
 | `npm run e2e` | The app in a real browser. Needs the `playwright` package |
 | `cd pipeline && python -m pytest` | Index and CDS maths, simulator |
+| `npm run check:fuji` | The Fuji deployment, with 12 throwaway wallets sending real transactions at once |
+| `npm run e2e:fuji` | The app in a real browser, against Fuji |
 | `npm run rehearse` | The Fuji deployment, on a private copy of Fuji. Run `npm run keys` first |
+
+The two live tests need the publisher and keeper running, and a little test AVAX left in the deployer.
+
+## Use it on Fuji
+
+| Contract | Address |
+|---|---|
+| Liquidity pool | [`0x6c13Df97f142198c7d0B56c7afe85D88C1D146A1`](https://testnet.snowtrace.io/address/0x6c13Df97f142198c7d0B56c7afe85D88C1D146A1) |
+| Order book | [`0x455caD5A8FD314F565d29278d8A488C6C4f15B13`](https://testnet.snowtrace.io/address/0x455caD5A8FD314F565d29278d8A488C6C4f15B13) |
+| Feed registry | [`0x7a9e74262b0172275c2E18927B118f664c5644f6`](https://testnet.snowtrace.io/address/0x7a9e74262b0172275c2E18927B118f664c5644f6) |
+| Test USDC | [`0x15A9190fFC1C8E0C07A7323c9e99A6013AF51C11`](https://testnet.snowtrace.io/address/0x15A9190fFC1C8E0C07A7323c9e99A6013AF51C11) |
+
+Every other address is in `app/public/deployment.json`, and each feed's is on the app's Feeds page. Serve `app/public` from
+any static server and connect a wallet that holds some test AVAX:
+
+```bash
+npx http-server app/public -p 5173
+```
+
+Prices move and orders fill only while the publisher and keeper are running.
+
+### Run the publisher and keeper
+
+On an always-on machine with this repository installed, make keys and note the two addresses it prints:
+
+```bash
+npm run keys
+```
+
+Send each a little test AVAX (0.05 is plenty). In the app, at `#/owner`, the owner allows the publisher address and the keeper
+address. Then leave this running:
+
+```bash
+npm run services
+```
 
 ## Deploy to Fuji
 
