@@ -58,6 +58,7 @@ contract Getter is Trade {
         s.price = _valuationPrice(market);
         s.spreadBps = uint256(IPillarFeed(market.spreadFeed).latestAnswer());
         s.premiumRate = _premiumRate(market);
+        s.shortPremiumRate = s.premiumRate.rmul(market.shortPremiumShare);
         s.worstLoss = _worstLoss(market, s.price);
         s.worstLossLimit = _worstLossLimit();
     }
@@ -73,7 +74,7 @@ contract Getter is Trade {
         if (a.size > 0) {
             (bool hasProfit, uint96 pnl) = _positionPnlUsd(a, decoded.isLong, a.size, s.price);
             s.pnl = hasProfit ? int256(uint256(pnl)) : -int256(uint256(pnl));
-            s.premium = int256(uint256(_currentPremiumIndex(market) - a.entryPremium).wmul(a.size));
+            s.premium = int256(uint256(_currentPremiumIndex(market, decoded.isLong) - a.entryPremium).wmul(a.size));
             if (decoded.isLong) s.premium = -s.premium;
             s.maintenanceMargin = uint256(a.size).wmul(s.price).rmul(_maintenanceMarginRate(market, decoded.isLong));
             s.liquidatable =

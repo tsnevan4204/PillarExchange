@@ -19,6 +19,7 @@ library LibMarket {
             "MGN"
         ); // bad MarGiN
         require(p.positionFeeRate <= 1e4 && p.liquidationFeeRate <= 1e4 && p.skewRate <= 1e5, "F>1");
+        require(p.shortPremiumShare <= 1e5, "SHR"); // shorts can't receive more than longs pay
         require(p.jumpPrice >= 100e18 && p.jumpPrice <= 200e18, "JMP"); // bad JuMP price
         m.markFeed = p.markFeed;
         m.spreadFeed = p.spreadFeed;
@@ -28,6 +29,7 @@ library LibMarket {
         m.longMaintenanceMarginRate = p.longMaintenanceMarginRate;
         m.shortInitialMarginRate = p.shortInitialMarginRate;
         m.shortMaintenanceMarginRate = p.shortMaintenanceMarginRate;
+        m.shortPremiumShare = p.shortPremiumShare;
         m.positionFeeRate = p.positionFeeRate;
         m.liquidationFeeRate = p.liquidationFeeRate;
         m.jumpPrice = p.jumpPrice;

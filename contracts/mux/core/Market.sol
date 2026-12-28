@@ -37,7 +37,8 @@ contract Market is Storage {
 
     // ------------------------------------------------------------------ premium
     /// @dev Yearly premium, 1e18: the issuer's spread, plus a charge (or discount) when longs and shorts are unbalanced.
-    ///      Both sides use the same rate, so what longs pay always equals what shorts and the pool receive.
+    ///      Longs pay it. Shorts receive `shortPremiumShare` of it and the pool the rest, because in a default a short loses
+    ///      only its margin and the pool pays what is left.
     function _premiumRate(Asset storage market) internal view returns (uint256) {
         if (market.state != MarketState.Open) return 0;
         int256 spread = IPillarFeed(market.spreadFeed).latestAnswer();
@@ -49,17 +50,25 @@ contract Market is Storage {
         return rate > 0 ? uint256(rate) : 0;
     }
 
-    function _currentPremiumIndex(Asset storage market) internal view returns (uint128) {
+    /// @dev Each side has its own index, so changing the share never changes premium already earned.
+    function _currentPremiumIndex(Asset storage market, bool isLong) internal view returns (uint128) {
+        uint256 index = isLong ? market.premiumIndex : market.shortPremiumIndex;
         uint256 elapsed = _blockTimestamp() - market.lastPremiumTime;
-        if (elapsed == 0 || market.state != MarketState.Open) return market.premiumIndex;
-        return (market.premiumIndex + (_premiumRate(market) * NOTIONAL * elapsed) / YEAR).safeUint128();
+        if (elapsed > 0 && market.state == MarketState.Open) {
+            uint256 added = (_premiumRate(market) * NOTIONAL * elapsed) / YEAR;
+            index += isLong ? added : added.rmul(market.shortPremiumShare);
+        }
+        return index.safeUint128();
     }
 
     function _accruePremium(Asset storage market) internal {
         if (market.state != MarketState.Open || market.lastPremiumTime == _blockTimestamp()) return;
-        market.premiumIndex = _currentPremiumIndex(market);
+        (market.premiumIndex, market.shortPremiumIndex) = (
+            _currentPremiumIndex(market, true),
+            _currentPremiumIndex(market, false)
+        );
         market.lastPremiumTime = _blockTimestamp();
-        emit UpdatePremium(market.id, _premiumRate(market), market.premiumIndex);
+        emit UpdatePremium(market.id, _premiumRate(market), market.premiumIndex, market.shortPremiumIndex);
     }
 
     /// @notice Bring a market's premium up to date. Anyone may call it; keepers do so with every price.
@@ -76,9 +85,9 @@ contract Market is Storage {
             int256(market.shortEntryValue) -
             net *
             int256(uint256(_valuationPrice(market)));
-        int256 premiumDue = net *
-            int256(uint256(_currentPremiumIndex(market))) -
-            int256(market.longPremiumPaid) +
+        int256 premiumDue = int256(uint256(market.totalLongPosition) * _currentPremiumIndex(market, true)) -
+            int256(market.longPremiumPaid) -
+            int256(uint256(market.totalShortPosition) * _currentPremiumIndex(market, false)) +
             int256(market.shortPremiumPaid);
         return (pricePnl + premiumDue) / 1e18;
     }

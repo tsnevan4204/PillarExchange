@@ -452,7 +452,7 @@ function tradePage(t) {
     const q = quote(), { x } = q, k = isLong ? 1 : -1, me = Chain.me, s = Chain.s
     $("#lev").style.setProperty("--at", (lev - 1) / (TERMS[isLong].lev - 1) * 100 + "%"); payoff(q); text("#levv", lev + "x"); text("#cost", usd(q.margin + q.fee))
     text("#sizel", "Amount")
-    text("#preml", isLong ? "You pay" : "You earn"); text("#prem", `${usd(q.dollars * x.premium / 360)} / day`); $("#prem").title = `${fmt(x.premium * 100)}% a year now. It moves with the credit spread and demand.`
+    text("#preml", isLong ? "You pay" : "You earn"); text("#prem", `${usd(q.dollars * (isLong ? x.premium : x.earn) / 360)} / day`); $("#prem").title = `${fmt((isLong ? x.premium : x.earn) * 100)}% a year now. It moves with the credit spread and demand.`
     text("#defl", `If ${x.name} defaults, about`); put("#def", `<span class="${k > 0 ? "up" : "down"}">${gain(isLong ? q.units * (x.jump - q.price) : -Math.min(q.margin, q.units * (x.jump - q.price)))}</span>`); $("#def").title = "Assumes bondholders recover 40%"
     const sp = toSpread(x, q.liq); $("#liqkv").hidden = !q.units || (isLong && sp <= 0); text("#liql", "Liquidated at"); text("#liq", pct(sp))
     text("#optl", `${lev}x · ${limit ? "Limit" : "Next price"}`)
@@ -485,7 +485,7 @@ function tradePage(t) {
     put("#depth", `<div class="kv"><span>Bought</span><span class="num">${usd(L, 0)}</span></div><div class="kv"><span>Sold</span><span class="num">${usd(S, 0)}</span></div>
       <div class="meter" role="img" aria-label="${fmt(share, 0)}% bought"><i style="width:${share}%"></i></div>
       <div class="kv"><span>Covered by the pool</span><span class="num">${usd(covered, 0)}</span></div><div class="kv"><span>Room to buy</span><span class="num">${usd(Math.floor(capacity(x, true)), 0)}</span></div><div class="kv"><span>Room to sell</span><span class="num">${usd(Math.floor(capacity(x, false)), 0)}</span></div>
-      <div class="kv"><span>Premium</span><span class="num">${fmt(x.premium * 100)}% / year</span></div><div class="kv"><span>Contract price</span><span class="num">${fmt(x.state === "Settled" ? x.settlement : x.mark, 3)}</span></div>`)
+      <div class="kv"><span>Buyers pay</span><span class="num">${fmt(x.premium * 100)}% / year</span></div><div class="kv"><span>Sellers earn</span><span class="num">${fmt(x.earn * 100)}% / year</span></div><div class="kv"><span>Contract price</span><span class="num">${fmt(x.state === "Settled" ? x.settlement : x.mark, 3)}</span></div>`)
     account.live(); calc()
   }
 }

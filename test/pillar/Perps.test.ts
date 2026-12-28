@@ -4,6 +4,8 @@ import { e18, now, num, snapshot, usd, warp } from "./util"
 import { MARKET, markAt, NO_EXTRA, OPEN, perpFixture, TPSL, WITHDRAW } from "./perp"
 
 const YEAR = 360 * 86400, near = (a: number, b: number, d = 0.01) => expect(a).to.be.closeTo(b, d)
+const SHARE = 0.33333 // the part of the premium that sellers receive
+const KEYS = ["markFeed", "spreadFeed", "maxPriceAge", "skewRate", "longInitialMarginRate", "longMaintenanceMarginRate", "shortInitialMarginRate", "shortMaintenanceMarginRate", "shortPremiumShare", "positionFeeRate", "liquidationFeeRate", "jumpPrice", "maxLongPositionSize", "maxShortPositionSize"]
 const ev = (r: any, name: string, c: any) => r.logs.map((l: any) => { try { return c.interface.parseLog(l) } catch { return null } })
   .find((x: any) => x?.name === name)?.args
 
@@ -66,20 +68,38 @@ describe("Credit protection perps", () => {
       await warp(YEAR / 4)
       near(num((await f.pool.getPosition(f.sub(f.buyer, true))).premium), -100_000 * rate / 4, 0.05)
     })
-    it("a balanced market: sellers receive exactly what buyers pay and the pool nothing", async () => {
+    it("a balanced market: sellers receive a third of what buyers pay and the pool the rest", async () => {
       await f.open(f.seller, false, 1000, 40_000); await f.open(f.buyer, true, 1000, 20_000)
       const v0 = (await f.books()).value; await warp(YEAR / 2)
       const b = num((await f.pool.getPosition(f.sub(f.buyer, true))).premium), s = num((await f.pool.getPosition(f.sub(f.seller, false))).premium)
-      near(b, -500, 0.05); near(s, 500, 0.15); near((await f.books()).value - v0, 0, 0.1)
+      near(b, -500, 0.05); near(s, 500 * SHARE, 0.15); near((await f.books()).value - v0, 500 * (1 - SHARE), 0.1)
+      near(num((await f.pool.getMarketStatus(1)).shortPremiumRate), 0.01 * SHARE, 1e-9)
       await conserve()
     })
-    it("the pool earns the premium on what it covers itself", async () => {
+    it("the pool earns all the premium on what it covers itself, and its part of the rest", async () => {
       await f.open(f.seller, false, 400, 20_000); await f.open(f.buyer, true, 1000, 20_000)
       const v0 = (await f.books()).value; await warp(YEAR / 2)
       const rate = 0.01 + 0.02 * 600 / 5000
-      near((await f.books()).value - v0, 60_000 * rate / 2, 0.1); await conserve()
+      const due = (100_000 - 40_000 * SHARE) * rate / 2; near((await f.books()).value - v0, due, 0.1); await conserve()
       await f.close(f.buyer, true, 1000); await f.close(f.seller, false, 400); await conserve()
-      near((await f.books()).value - v0, 60_000 * rate / 2, 0.5)
+      near((await f.books()).value - v0, due, 0.5)
+    })
+    it("when only sellers trade, the pool pays them their share and no more", async () => {
+      await f.px(100, 500); await f.open(f.seller, false, 1000, 40_000); const v0 = (await f.books()).value; await warp(YEAR / 2)
+      const due = 100_000 * (0.05 - 0.02 * 1000 / 5000) * SHARE / 2
+      near(num((await f.pool.getPosition(f.sub(f.seller, false))).premium), due, 0.1); near(v0 - (await f.books()).value, due, 0.1)
+      const b0 = await f.bal(f.seller), x = ev(await f.close(f.seller, false, 1000), "ClosePosition", f.pool).args; near(num(x.premiumUsd), due, 0.1); near(await f.bal(f.seller) - b0, 40_000 + due - 100, 0.2) // less two fees of 50
+      await conserve()
+    })
+    it("a new share applies from then on, not to premium already earned", async () => {
+      await f.open(f.seller, false, 1000, 40_000); await f.open(f.buyer, true, 1000, 20_000); const a0 = await f.pool.getAssetInfo(1), v0 = (await f.books()).value
+      const t: any = {}; for (const k of KEYS) t[k] = (a0 as any)[k]
+      await warp(YEAR / 4); await f.pool.setMarket(1, { ...t, shortPremiumShare: 100_000 }); near(num((await f.pool.getPosition(f.sub(f.seller, false))).premium), 250 * SHARE, 0.1)
+      await warp(YEAR / 4); near(num((await f.pool.getPosition(f.sub(f.seller, false))).premium), 250 * SHARE + 250, 0.1)
+      await f.pool.setMarket(1, { ...t, shortPremiumShare: 0 }); await warp(YEAR / 4); near(num((await f.pool.getPosition(f.sub(f.seller, false))).premium), 250 * SHARE + 250, 0.1)
+      near(num((await f.pool.getPosition(f.sub(f.buyer, true))).premium), -750, 0.1); near((await f.books()).value - v0, 250 * (1 - SHARE) + 250, 0.2)
+      await f.close(f.seller, false, 1000); await f.close(f.buyer, true, 1000); near((await f.books()).value - v0, 250 * (1 - SHARE) + 250, 0.5); await conserve()
+      await expect(f.pool.setMarket(1, { ...t, shortPremiumShare: 100_001 })).to.be.revertedWith("SHR")
     })
     it("never goes below zero, however many sellers there are", async () => {
       await f.px(96, 5); await f.open(f.seller, false, 4000, 100_000)
@@ -159,7 +179,7 @@ describe("Credit protection perps", () => {
       await warp(YEAR / 20); await f.px(100, 1000)
       expect((await f.pool.getPosition(f.sub(f.buyer, true))).liquidatable).to.equal(true)
       await f.book.connect(f.broker).liquidate(f.sub(f.buyer, true))
-      await f.px(106, 1000); expect((await f.pool.getPosition(f.sub(f.seller, false))).liquidatable).to.equal(false)
+      await f.px(105, 1000); expect((await f.pool.getPosition(f.sub(f.seller, false))).liquidatable).to.equal(false) // 2005 of margin alone is short of the 2075 needed
       await conserve()
     })
     it("premium larger than the collateral is taken from the profit", async () => {
@@ -356,7 +376,7 @@ describe("Credit protection perps", () => {
   describe("admin", () => {
     it("market terms are checked", async () => {
       const a = await f.pool.getAssetInfo(1), t: any = {}
-      for (const k of ["markFeed", "spreadFeed", "maxPriceAge", "skewRate", "longInitialMarginRate", "longMaintenanceMarginRate", "shortInitialMarginRate", "shortMaintenanceMarginRate", "positionFeeRate", "liquidationFeeRate", "jumpPrice", "maxLongPositionSize", "maxShortPositionSize"]) t[k] = a[k]
+      for (const k of KEYS) t[k] = a[k]
       await f.pool.setMarket(1, t)
       await expect(f.pool.setMarket(1, { ...t, longMaintenanceMarginRate: 10000 })).to.be.revertedWith("MGN")
       await expect(f.pool.setMarket(1, { ...t, jumpPrice: e18(99) })).to.be.revertedWith("JMP")

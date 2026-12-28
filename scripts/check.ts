@@ -153,7 +153,7 @@ const checks: Record<string, (say: (s: string) => void) => Promise<void>> = {
     const i0 = (await m.pool.getSubAccount(subAccount(m.a, market(t), false))).entryPremium; await sleep(45_000)
     const b = await trade(m, t, false, 100, { flags: FLAGS.MARKET | FLAGS.WITHDRAW }), secs = (await rpc.getBlock(b.block)).timestamp - (await rpc.getBlock(a.block)).timestamp
     near(b.pnl, 100 * (a.price - b.price), 1e-4, "profit when the price falls"); assert(b.premium > 0, "a seller receives premium")
-    const bp = num(await m.feed(`CDS.${t}.5Y.SPREAD`).latestAnswer(), 8), rough = 10_000 * bp / 1e4 * secs / (360 * 86400); near(b.premium, rough, rough * 0.25, "premium for the time held")
+    const bp = num(await m.feed(`CDS.${t}.5Y.SPREAD`).latestAnswer(), 8), rough = 10_000 * bp / 1e4 * secs / (360 * 86400) / 3; /* sellers get a third */ near(b.premium, rough, rough * 0.25, "premium for the time held")
     near(await cash(m) - c0, b.pnl + a.premium + b.premium - a.fee - b.fee, 0.001, "wallet"); say(`$${b.premium.toFixed(6)} of premium for ${secs}s on $10,000 (index started at ${i0})`)
   },
 

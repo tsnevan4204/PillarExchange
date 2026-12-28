@@ -85,7 +85,7 @@ const Chain = {
       const val = (k) => n(r[`${t}.${k}`].answer, 8), m = r[`${t}.market`], a = r[`${t}.asset`], v = r[`${t}.reserves`], h = this.hist[t]
       const x = s.issuers[t] = { t, id: i + 1, name: h.name, rating: h.rating, updated: r[`${t}.mark`].updatedAt.toNumber(), status: r[`${t}.mark`].status,
         price: val("price"), yield: val("yield"), duration: val("duration"), spread: val("spread"), mark: val("mark"), series: {},
-        state: ["None", "Open", "Halted", "Settled"][m.state], premium: n(m.premiumRate), worst: n(m.worstLoss), worstLimit: n(m.worstLossLimit),
+        state: ["None", "Open", "Halted", "Settled"][m.state], premium: n(m.premiumRate), earn: n(m.shortPremiumRate), worst: n(m.worstLoss), worstLimit: n(m.worstLossLimit),
         longs: n(a.totalLongPosition), shorts: n(a.totalShortPosition), maxLong: n(a.maxLongPositionSize), maxShort: n(a.maxShortPositionSize),
         jump: n(a.jumpPrice), settlement: n(a.settlementPrice), fee: a.positionFeeRate / 1e5,
         mm: { true: a.longMaintenanceMarginRate / 1e5, false: a.shortMaintenanceMarginRate / 1e5 }, im: { true: a.longInitialMarginRate / 1e5, false: a.shortInitialMarginRate / 1e5 },

@@ -8,7 +8,7 @@ Everything else (index maths, CDS maths, margin, funding, liquidation, credit ev
 1. A Pillar feed is live onchain and any contract can read it through the standard Chainlink interface.
 2. A user buys an issuer basket (for example "AAPL Debt") with mock USDC and receives a token backed by mock bonds.
 3. The user hedges it with a CDS perp. When the spread widens, the basket loses and the perp gains.
-4. Another user sells protection and earns the premium. Buyers and sellers net; the LP pool covers only the remainder.
+4. Another user sells protection and earns a third of the premium; the pool earns the rest. Buyers and sellers net; the LP pool covers only the remainder.
 5. An issuer defaults: the market halts, settles at the recovery value, and protection buyers are paid.
 
 Out of scope: real custody, MarketAxess/Tradeweb routing, prime brokerage, basket (multi-issuer) CDS, a limit order
@@ -128,9 +128,15 @@ spread and liquidate people.
 ```
 rate      = max(0, spread + k x (longs - shorts) / cap)
 longs pay   rate x longs
-shorts get  rate x shorts
-LP pool     rate x (longs - shorts)       (it pays when shorts are larger)
+shorts get  rate x shorts / 3
+LP pool     the difference                (it pays when shorts are more than three times longs)
 ```
+
+**Why sellers get a third.** In a default the mark jumps about 60 points. A seller loses only their margin, 20 at 5x, and the
+pool pays the other 40. So the seller is paid for 20 of the 60 and the pool for 40. The share is a setting of each market
+(`shortPremiumShare`), to be changed with the margin rates. Each side has its own running index, so a new share never
+changes premium already earned. The share is exact for a mark near 100 and 40% recovery. For riskier companies, whose mark is
+already higher, a seller's margin covers more than a third, so the pool is paid more than its part.
 
 These sum to zero, so no one is paid from nowhere. The base has to be the running **spread**, not the fixed coupon that
 `FEEDS.md` suggests for the index product: the mark never rolls toward maturity, so charging only the coupon would
@@ -219,12 +225,13 @@ separate model of what each should own. They found three faults, now fixed:
 | A stop loss larger than the position, after a partial close, could never fill | It closes what is left |
 | A sole depositor could lock the pool by sending their pool tokens to it | The first deposit locks one pool token for good |
 
-Two weaknesses remain, and both need a decision before real money:
+A fourth was in the design. A seller owes only their margin, so someone who both bought and sold the same protection paid no net
+premium, but in a default gained about $40 per $100 from the pool. They still would, but now pay the pool two thirds of the
+premium while they wait. At a 5% spread that is $3.33 a year per $100, the same as the expected gain. The 20% limit still caps
+what one default can cost.
 
-- **Being on both sides of a default.** A seller owes only their margin, and the pool pays the rest. Someone who both buys and
-  sells the same protection pays no net premium, but in a default gains the part beyond the margin: about $40 per $100 at 40%
-  recovery. The 20% limit bounds it. Suggested fix: pay sellers only the share of the premium that matches the loss their
-  margin covers, about a third, and the pool the rest.
+One weakness remains, and needs a decision before real money:
+
 - **Single bonds trade at the last price** against a test dealer, so anyone who knows the next price can profit from it. Real
   venues would quote instead.
 

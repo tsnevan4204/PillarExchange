@@ -28,7 +28,7 @@ contract Events {
     event AddLiquidity(address indexed trader, uint96 wadAmount, uint96 lpPrice, uint96 lpAmount);
     event RemoveLiquidity(address indexed trader, uint96 wadAmount, uint96 lpPrice, uint96 lpAmount);
     event AddFunds(uint96 wadAmount);
-    event UpdatePremium(uint8 indexed assetId, uint256 rate, uint128 premiumIndex);
+    event UpdatePremium(uint8 indexed assetId, uint256 rate, uint128 premiumIndex, uint128 shortPremiumIndex);
     event WithdrawCollectedFee(uint96 collectedFee);
 
     event AddAsset(uint8 indexed assetId, bytes32 symbol, address tokenAddress);

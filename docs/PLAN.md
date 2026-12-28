@@ -13,7 +13,7 @@ Start with three issuers: Apple (safe), Oracle (middle), CoreWeave (risky). The 
 
 ## Tests that matter most (phase 4)
 
-- Premium paid by longs = premium received by shorts + LP pool, for any mix of positions.
+- Premium paid by longs = premium received by shorts (a third of the rate) + LP pool, for any mix of positions.
 - Money in = money out across random sequences of trades, liquidations and LP moves.
 - Onchain mark matches the Python CDS maths.
 - A 100bp widening on $10,000 pays $420-430.
@@ -41,7 +41,7 @@ Defaults are what will be built unless you say otherwise.
 | Perp engine | MUX fork, open source | Perennial: closer fit, but can't launch without their licence |
 | Default payout | Full, with small position limits | Capped payout: bigger markets, weaker protection |
 | Seller leverage | 5x | Higher: more yield for sellers, more default risk for LPs |
-| Seller premium | Sellers get the whole premium | Sellers get about a third and the pool the rest. Stops one person gaining from a default by holding both sides, see [the design](DESIGN.md#35-attacks-tested) |
+| Seller premium | Decided: sellers get a third and the pool the rest, because the pool pays about two thirds of a default. See [the design](DESIGN.md#35-attacks-tested) | Sellers get more: attracts more sellers, but someone on both sides gains from a default |
 | Demo data | Simulated | None until TRACE is licensed |
 
 ## What is needed from you

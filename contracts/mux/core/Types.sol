@@ -43,9 +43,12 @@ struct Asset {
     uint32 shortInitialMarginRate; // 1e5
     uint32 shortMaintenanceMarginRate; // 1e5
     uint96 jumpPrice; // 1e18. where the mark is assumed to land in a default. 160 = 40% recovery
+    uint32 shortPremiumShare; // 1e5. shorts receive this part of the premium, the pool the rest
     // slot
     uint96 settlementPrice; // 1e18
-    uint128 premiumIndex; // 1e18. USD of premium per unit since the market opened. longs pay it, shorts receive it
+    uint128 premiumIndex; // 1e18. USD of premium per unit since the market opened, as paid by longs
+    // slot
+    uint128 shortPremiumIndex; // 1e18. the same, as received by shorts
     // slot. LP cash and fees, collateral only
     uint96 spotLiquidity; // 1e18
     uint96 collectedFee; // 1e18. not part of spotLiquidity
@@ -69,7 +72,7 @@ struct SubAccount {
     uint32 lastIncreasedTime;
     // slot
     uint96 entryPrice; // 1e18
-    uint128 entryPremium; // premiumIndex up to which this position has settled
+    uint128 entryPremium; // the index of its side, up to which this position has settled
 }
 
 struct MarketStatus {
@@ -78,7 +81,8 @@ struct MarketStatus {
     uint256 priceTime;
     uint8 feedStatus;
     uint256 spreadBps; // 8 decimals
-    uint256 premiumRate; // 1e18 per year
+    uint256 premiumRate; // 1e18 per year, paid by longs
+    uint256 shortPremiumRate; // 1e18 per year, received by shorts
     uint256 worstLoss; // 1e18 USD the pool could lose if the issuer defaulted now
     uint256 worstLossLimit; // 1e18 USD
 }
@@ -104,6 +108,7 @@ struct MarketParams {
     uint32 longMaintenanceMarginRate; // 1e5
     uint32 shortInitialMarginRate; // 1e5
     uint32 shortMaintenanceMarginRate; // 1e5
+    uint32 shortPremiumShare; // 1e5
     uint32 positionFeeRate; // 1e5
     uint32 liquidationFeeRate; // 1e5
     uint96 jumpPrice; // 1e18

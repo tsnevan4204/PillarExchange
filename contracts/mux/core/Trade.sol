@@ -143,7 +143,9 @@ contract Trade is Account {
         bool isLong,
         uint96 price
     ) internal view returns (bool) {
-        uint96 due = uint256(_currentPremiumIndex(market) - subAccount.entryPremium).wmul(subAccount.size).safeUint96();
+        uint96 due = uint256(_currentPremiumIndex(market, isLong) - subAccount.entryPremium)
+            .wmul(subAccount.size)
+            .safeUint96();
         uint32 rate = _maintenanceMarginRate(market, isLong);
         if (isLong) return !_isSafe(subAccount, isLong, price, rate, due);
         // a short is owed premium, which counts towards its margin

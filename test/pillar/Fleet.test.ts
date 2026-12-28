@@ -5,28 +5,28 @@ import { expect } from "chai"
 import { e18, now, num, usd, warp } from "./util"
 import { NO_EXTRA, OPEN, MARKET, perpFixture, TPSL, TRIGGER, WITHDRAW } from "./perp"
 
-const YEAR = 360 * 86400, FEE = 0.0005, LIQ = 0.005, IM = [0.2, 0.1], MM = [0.15, 0.05], MAX = 5000, DAY = 86400
+const YEAR = 360 * 86400, FEE = 0.0005, LIQ = 0.005, IM = [0.2, 0.1], MM = [0.15, 0.05], MAX = 5000, SHARE = 0.33333, DAY = 86400
 class No extends Error {}
 const must = (ok: boolean, why: string) => { if (!ok) throw new No(why) }
 type Acc = { size: number; entry: number; idx: number; col: number }
 
 class Model {
   cash = 0; fees = 0; supply = 0; wallet: Record<string, number> = {}; acc: Record<string, Acc> = {}
-  mk = [1, 2].map(() => ({ px: 100, bp: 100, idx: 0, last: 0, tot: [0, 0] })) // tot = [sold, bought]
+  mk = [1, 2].map(() => ({ px: 100, bp: 100, idx: [0, 0], last: 0, tot: [0, 0] })) // tot = [sold, bought]
   close_ = 1e9 // how near the last decision was to going the other way
   a(k: string) { return (this.acc[k] ??= { size: 0, entry: 0, idx: 0, col: 0 }) }
   own = (k: string) => k.split("/")[0]; m = (k: string) => this.mk[Number(k.split("/")[1]) - 1]; side = (k: string) => Number(k.split("/")[2])
   cmp(x: number, y: number) { this.close_ = Math.min(this.close_, Math.abs(x - y)); return x >= y }
-  accrue(m: any, t: number) { if (!m.last) return; const rate = Math.max(0, m.bp / 1e4 + 0.02 * (m.tot[1] - m.tot[0]) / MAX); m.idx += rate * 100 * (t - m.last) / YEAR; m.last = t }
+  accrue(m: any, t: number) { if (!m.last) return; const rate = Math.max(0, m.bp / 1e4 + 0.02 * (m.tot[1] - m.tot[0]) / MAX); const d = rate * 100 * (t - m.last) / YEAR; m.idx = [m.idx[0] + d * SHARE, m.idx[1] + d]; m.last = t }
   pnl(k: string, p: number, n = this.a(k).size) { return (this.side(k) ? 1 : -1) * (p - this.a(k).entry) * n }
   value(t: number) {
     let v = this.cash; const idx = new Map(this.mk.map((m) => { const c = { ...m }; this.accrue(c, t); return [m, c.idx] }))
-    for (const k in this.acc) { const a = this.acc[k], m = this.m(k); if (a.size) v += -this.pnl(k, m.px) + (this.side(k) ? 1 : -1) * (idx.get(m)! - a.idx) * a.size }
+    for (const k in this.acc) { const a = this.acc[k], m = this.m(k); if (a.size) v += -this.pnl(k, m.px) + (this.side(k) ? 1 : -1) * (idx.get(m)![this.side(k)] - a.idx) * a.size }
     return Math.max(0, v)
   }
   worst(m: any) { const gap = Math.max(0, 160 - m.px); return Math.max(m.tot[1] * gap, m.tot[0] * Math.max(0, gap - 0.15 * m.px)) }
   premium(k: string) {
-    const a = this.a(k), m = this.m(k), due = (m.idx - a.idx) * a.size; a.idx = m.idx
+    const a = this.a(k), m = this.m(k), due = (m.idx[this.side(k)] - a.idx) * a.size; a.idx = m.idx[this.side(k)]
     if (!this.side(k)) { this.cash -= due; a.col += due; return 0 }
     const paid = Math.min(due, a.col); a.col -= paid; this.cash += paid; return due - paid
   }
@@ -52,7 +52,7 @@ class Model {
     if (a.size) must(this.cmp(a.col + this.pnl(k, m.px), a.size * m.px * IM[this.side(k)]), "!IM"); this.wallet[this.own(k)] += x
   }
   due(k: string, t: number) { // is it liquidatable?
-    const a = this.a(k), m = this.m(k), s = this.side(k), c = { ...m }; this.accrue(c, t); const d = (c.idx - a.idx) * a.size
+    const a = this.a(k), m = this.m(k), s = this.side(k), c = { ...m }; this.accrue(c, t); const d = (c.idx[s] - a.idx) * a.size
     return !this.cmp(a.col + this.pnl(k, m.px) + (s ? -d : d), a.size * m.px * MM[s])
   }
   add(x: number, who: string, t: number) { for (const m of this.mk) if (m.tot[0] + m.tot[1]) this.accrue(m, t); const p = this.supply ? this.value(t) / this.supply : 1; this.cash += x; let n = x * 0.999 / p; this.supply += n; if (this.supply === n) n -= 1; return n }

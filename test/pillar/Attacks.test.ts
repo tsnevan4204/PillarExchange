@@ -108,13 +108,20 @@ describe("Attacks and odd cases", () => {
   })
 
   describe("one person on both sides", () => {
-    it("equal and opposite positions earn nothing from ordinary price moves", async () => {
+    it("equal and opposite positions earn nothing from ordinary price moves, and pay the pool two thirds of the premium", async () => {
       const b0 = await f.bal(f.buyer); await f.open(f.buyer, true, 500, 10_000); await f.open(f.buyer, false, 500, 15_000)
       for (const [m, s] of [[103, 170], [97, 40], [101, 120]]) await f.px(m, s); await warp(30 * DAY)
-      await f.close(f.buyer, true, 500); await f.close(f.buyer, false, 500); const lost = b0 - await f.bal(f.buyer); near(lost, 100, 5); await balanced()
+      await f.close(f.buyer, true, 500); await f.close(f.buyer, false, 500); const lost = b0 - await f.bal(f.buyer); near(lost, 100 + 50_000 * 0.012 / 12 * 2 / 3, 1); await balanced() // four fees, and 30 days at 1.2%
     })
-    // KNOWN: sellers owe only their margin, so a person on both sides is paid for the part of a default beyond it, and pays
-    // no premium for that. The limit on what one default may cost the pool is what bounds it. See docs/DESIGN.md.
+    // Sellers owe only their margin, so a person on both sides is paid for the part of a default beyond it. They pay the
+    // pool for that: sellers receive a third of the premium. See docs/DESIGN.md.
+    it("waiting for a default costs them what the pool's risk is worth", async () => {
+      await f.px(100, 500); const b0 = await f.bal(f.buyer), v0 = (await f.books()).value; await f.open(f.buyer, true, 1000, 25_000); await f.open(f.buyer, false, 1000, 25_000)
+      await warp(360 * DAY); await f.px(100, 500); await f.close(f.buyer, true, 1000); await f.close(f.buyer, false, 1000)
+      const paid = b0 - await f.bal(f.buyer), fees = 200; near(paid - fees, 100_000 * 0.05 * 2 / 3, 10); near((await f.books()).value - v0, paid - fees, 1)
+      // a 5% spread with 40% recovery means a default about every 12 years; each would pay them about 40 of every 100
+      near(paid - fees, 100_000 * (0.05 / 0.6) * 0.4, 50); await balanced()
+    })
     it("in a default they gain at most what the pool agreed to risk", async () => {
       const b0 = await f.bal(f.buyer); await f.open(f.buyer, true, 3000, 40_000); await f.open(f.buyer, false, 3000, 61_000)
       const limit = num((await f.pool.getMarketStatus(1)).worstLossLimit), v0 = (await f.books()).value

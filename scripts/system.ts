@@ -95,6 +95,7 @@ export const MARKET = {
   maxPriceAge: 4 * 86400, skewRate: 2000, // 2% a year when longs fill the market
   longInitialMarginRate: 10000, longMaintenanceMarginRate: 5000, // buyers: 10x
   shortInitialMarginRate: 20000, shortMaintenanceMarginRate: 15000, // sellers: 5x, because a default hits them at once
+  shortPremiumShare: 33333, // their margin covers about 20 of the 60 points a default costs; the pool covers, and is paid for, the rest
   positionFeeRate: 50, liquidationFeeRate: 500,
   jumpPrice: ethers.utils.parseEther("160"), // 40% recovery
   maxLongPositionSize: ethers.utils.parseEther("5000"), maxShortPositionSize: ethers.utils.parseEther("5000"),

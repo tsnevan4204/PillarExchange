@@ -115,8 +115,9 @@ contract Account is Market {
         SubAccount storage subAccount,
         bool isLong
     ) internal returns (int256 premium, uint96 unpaid) {
-        uint96 due = uint256(market.premiumIndex - subAccount.entryPremium).wmul(subAccount.size).safeUint96();
-        subAccount.entryPremium = market.premiumIndex;
+        uint128 index = isLong ? market.premiumIndex : market.shortPremiumIndex;
+        uint96 due = uint256(index - subAccount.entryPremium).wmul(subAccount.size).safeUint96();
+        subAccount.entryPremium = index;
         Asset storage usdc = _usdc();
         if (isLong) {
             uint96 paid = LibMath.min(due, subAccount.collateral);
