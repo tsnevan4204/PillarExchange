@@ -9,25 +9,44 @@ const cls = (v) => v > 0.004 ? "up" : v < -0.004 ? "down" : ""
 const parse = (el) => { const v = Number(el.value.replace(/[,$\s]/g, "")); return isFinite(v) && v > 0 ? v : 0 }
 const day = (t) => typeof t === "string" ? new Date(t + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })
   : new Date(t * 1000).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
-const put = (sel, html) => { const el = $(sel); if (el && el._html !== html) { el.innerHTML = html; el._html = html } }
+const put = (sel, html) => { const el = $(sel); if (el && el._html !== html) { el.innerHTML = html; el._html = html; cards(el) } }
+/** On a phone, a table marked "cards" becomes a list, and each value needs its column's name next to it. */
+function cards(el) {
+  for (const t of el.closest("table.cards") ? [el.closest("table.cards")] : $$("table.cards", el)) {
+    const names = $$("th", t).map((h) => h.textContent.trim())
+    $$("tbody tr", t).forEach((r) => [...r.children].forEach((c, i) => { if (names[i]) c.dataset.l = names[i] }))
+  }
+}
 const text = (sel, s) => { const el = $(sel); if (el && el.textContent !== s) el.textContent = s }
 
-function toast(msg, bad) {
+function toast(msg, bad, tx) {
   const el = document.createElement("div"); el.textContent = msg; if (bad) el.className = "bad"
-  $("#toast").append(el); setTimeout(() => el.remove(), 7000)
+  if (tx && Chain.d?.explorer) { const a = document.createElement("a"); a.href = `${Chain.d.explorer}/tx/${tx}`; a.target = "_blank"; a.rel = "noopener"; a.textContent = "View"; el.append(a) }
+  const box = $("#toast"); box.append(el); while (box.children.length > 3) box.firstChild.remove()
+  el.onclick = () => el.remove(); setTimeout(() => el.remove(), 7000)
 }
 /** Run a transaction from a button: shows progress, then the result or the reason it failed. */
 async function act(btn, fn, ok) {
   const label = btn.textContent; btn.disabled = true; btn.dataset.busy = "1"; btn.textContent = "Confirming"
   try {
     if (!Chain.me) await connect()
-    await fn(); toast(ok); await Chain.refresh()
+    const r = await fn(); toast(ok, false, r?.transactionHash); await Chain.refresh()
     return true
   } catch (e) { toast(explain(e), true); return false }
   finally { delete btn.dataset.busy; btn.disabled = false; if (btn.textContent === "Confirming") btn.textContent = label; view.live?.() }
 }
 
 // ------------------------------------------------------------------ chart
+/** Round numbers that cover a range, about four of them. */
+function ticks(lo, hi) {
+  const rough = (hi - lo) / 3.5, p = 10 ** Math.floor(Math.log10(rough)), step = [1, 2, 2.5, 5, 10].find((k) => k * p >= rough) * p, out = []
+  for (let v = Math.ceil(lo / step - 1e-9) * step || 0; v <= hi + step * 1e-9; v += step) out.push(v)
+  return out
+}
+function spark(y, days = 180) {
+  const v = y.slice(-days), lo = Math.min(...v), hi = Math.max(...v), W = 104, H = 28
+  return `<svg class="spark" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" aria-hidden="true"><path d="${v.map((x, i) => (i ? "L" : "M") + (1 + (W - 6) * i / (v.length - 1)).toFixed(1) + " " + (3 + (H - 6) * (1 - (x - lo) / (hi - lo || 1))).toFixed(1)).join("")}" fill="none" stroke="#171717" stroke-width="1.2" stroke-linejoin="round"/></svg>`
+}
 function chart(el, s, o) {
   const H = o.h || 280, W = el.clientWidth || 700, pad = { l: 2, r: 52, t: 12, b: 26 }, y = s.y, last = y.length - 1
   if (last < 1) return
@@ -36,7 +55,7 @@ function chart(el, s, o) {
   const label = (t) => typeof t === "string" ? new Date(t + "T12:00:00").toLocaleDateString("en-US", { month: "short", year: "numeric" }) : "Now"
   const start = s.t.findIndex((t) => typeof t !== "string"), live = start === 0, marks = live ? [0] : W > 520 ? [0, 0.33, 0.66] : [0, 0.5]
   el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="${o.name}: from ${o.f(y[0])} to ${o.f(y[last])}">
-    ${[0, 1, 2, 3].map((k) => lo + m + (hi - lo - 2 * m) * k / 3).map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#E8DDCC"/><text x="${W - pad.r + 8}" y="${Y(v) + 4}">${o.f(v)}</text>`).join("")}
+    ${ticks(lo, hi).map((v) => `<line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(v)}" y2="${Y(v)}" stroke="#E8DDCC"/><text x="${W - pad.r + 8}" y="${Y(v) + 4}">${o.f(v)}</text>`).join("")}
     ${marks.map((f) => Math.round(f * last)).map((i, k) => `<text x="${X(i)}" y="${H - 6}" text-anchor="${k ? "middle" : "start"}">${live ? day(s.t[i]) : label(s.t[i])}</text>`).join("")}
     <text x="${X(last)}" y="${H - 6}" text-anchor="end">Now</text>
     ${start > 0 ? `<line x1="${X(start - 1)}" x2="${X(start - 1)}" y1="${pad.t}" y2="${H - pad.b}" stroke="#171717" stroke-dasharray="2 4"/><text x="${X(start - 1) - 6}" y="${pad.t + 4}" text-anchor="end">Launch</text>` : ""}
@@ -65,13 +84,15 @@ function onTabs(id, fn) {
 let view = {}
 async function connect() { await Chain.connect(); await Chain.refresh() }
 function frame() {
-  const { s, me, d } = Chain, page = location.hash.split("/")[1] || "bonds"
+  const { s, me, d } = Chain, page = location.hash.split("/")[1] || ""
   $$("nav a").forEach((a) => { const on = a.hash === "#/" + page; a.classList.toggle("on", on); on ? a.setAttribute("aria-current", "page") : a.removeAttribute("aria-current") })
   if (!d) return
   put("#cash", me && s?.usdc != null ? `<span class="muted hide">Cash </span><b class="num" id="bal">${usd(s.usdc)}</b>` : "")
   put("#wallet", me ? `<button class="btn" id="faucet">Get test USDC</button> <span class="muted hide num" title="${me}">${me.slice(0, 6)}…${me.slice(-4)}</span>` : `<button class="btn" id="connect">${window.ethereum || d.chainId !== 31337 ? "Connect wallet" : "Use test account"}</button>`)
   if ($("#connect")) $("#connect").onclick = async (e) => { e.target.disabled = true; try { await connect() } catch (x) { toast(explain(x), true) } finally { if (e.target) e.target.disabled = false; frame(); view.live?.() } }
   if ($("#faucet") && !$("#faucet").onclick) $("#faucet").onclick = (e) => act(e.target, () => Chain.faucet(), "$100,000 of test USDC added")
+  const poor = me && s?.avax != null && s.avax < 0.0005, fresh = me && s?.usdc != null && s.usdc < 1 && !s.lp && !s.positions.length && !s.orders.length && !s.basketOrders.length && !Object.values(s.issuers).some((x) => x.held) && !Object.values(s.bonds).some((b) => b.held)
+  put("#notice", poor ? `<div class="alert"><b>Your wallet needs a little test AVAX for network fees.</b> It is free from the <a href="https://core.app/tools/testnet-faucet/?subnet=c&token=c" target="_blank" rel="noopener">Avalanche faucet</a>.</div>` : fresh ? `<div class="alert"><b>You need test dollars to trade.</b> Press "Get test USDC" for $100,000. They have no value.</div>` : "")
   text("#foot", `${d.name}. Prices come from Pillar's onchain feeds: simulated bond trades run through the real index and credit-spread method.`)
 }
 function clock() {
@@ -80,12 +101,13 @@ function clock() {
   text("#next", left > 90 ? `Next price in ${Math.round(left / 60)} min` : left > 0 ? `Next price in ${left}s` : "Next price due")
 }
 function route() {
-  const [, page = "bonds", t, sub] = location.hash.split("?")[0].split("/")
+  const [, page = "", t, sub] = location.hash.split("?")[0].split("/")
   document.onclick = null; view = {}
   if (!Chain.s) return frame()
   const s = Chain.s, x = s.issuers[t], bond = x && s.bonds[sub]?.t === t && s.bonds[sub], feed = s.feeds[t]
   let title = ""
-  if (page === "trade") { tradePage(x ? t : "ORCL"); title = `${x ? t : "ORCL"} protection` }
+  if (!page) homePage()
+  else if (page === "trade") { tradePage(x ? t : "ORCL"); title = `${x ? t : "ORCL"} protection` }
   else if (page === "pool") { poolPage(); title = "Pool" }
   else if (page === "owner") { ownerPage(); title = "Owner" }
   else if (page === "portfolio") { portfolioPage(); title = "Portfolio" }
@@ -97,25 +119,54 @@ function route() {
   frame(); view.live?.(); view.draw?.(); window.scrollTo(0, 0)
 }
 
+// ------------------------------------------------------------------ home
+function homePage() {
+  $("#app").innerHTML = `
+  <section class="hero"><div><h1>Corporate bonds, and protection against default</h1>
+    <p class="lead">Buy one company's bonds as a single token, pick a single bond, or buy and sell protection on the company's credit. Prices are published onchain.</p>
+    <div class="cta"><a class="btn main" href="#/bonds">Browse bonds</a><a class="btn" href="#/trade">See protection</a></div></div>
+    <img src="logo.svg" alt="" width="152" height="252"></section>
+  <section class="cols">
+    <div><h2>Company baskets</h2><p>One token, backed by a company's bonds and weighted by size.</p><table><thead class="vh"><tr><th>Company</th><th>Past months</th><th>Price</th></tr></thead><tbody id="hb"></tbody></table><a class="more" href="#/bonds">All baskets</a></div>
+    <div><h2>Single bonds</h2><p>One company, one maturity. Each bond is its own token.</p><table><thead class="vh"><tr><th>Company</th><th>Bonds</th></tr></thead><tbody id="hs"></tbody></table><a class="more" href="#/bonds?single">All single bonds</a></div>
+    <div><h2>Protection</h2><p>Buyers gain when a company's credit spread rises. Sellers earn a premium for taking that risk.</p><table><thead class="vh"><tr><th>Company</th><th>Past months</th><th>Credit spread</th></tr></thead><tbody id="hp"></tbody></table><a class="more" href="#/trade">Trade protection</a></div>
+  </section>
+  <section class="sec"><h2>How a basket or protection order fills</h2><ol class="steps">
+    <li><h3>You place an order</h3><p>Your dollars are held by the contract, not by Pillar.</p></li>
+    <li><h3>The next price is published</h3><p>It is newer than your order, so nobody trades on a price they already know is out of date.</p></li>
+    <li><h3>Your order fills at that price</h3><p>Everyone waiting for it gets the same one. Protection limit orders fill at your limit or better.</p></li></ol></section>
+  <section class="sec two rule"><div><h2>Liquidity pool</h2><p>The pool takes the other side of protection trades. Depositors earn premium and can lose money. It holds <b class="num" id="hv"></b>.</p><a class="more" href="#/pool">Open the pool</a></div>
+    <div><h2>Price feeds</h2><p><b class="num">${Object.keys(Chain.s.feeds).length}</b> feeds of prices, yields and spreads. Other contracts can read them the way they read a Chainlink feed.</p><a class="more" href="#/feeds">See the feeds</a></div></section>`
+  view.live = () => {
+    const s = Chain.s, list = Object.values(s.issuers), bonds = Object.values(s.bonds)
+    put("#hb", list.map((x) => `<tr><td><a href="#/bonds/${x.t}"><b>${x.name}</b></a></td><td>${spark(x.series.price.y)}</td><td class="num">${fmt(x.price)}</td></tr>`).join(""))
+    put("#hs", list.map((x) => { const y = bonds.filter((b) => b.t === x.t).map((b) => b.terms.maturity.slice(0, 4)).sort(); return `<tr><td><b>${x.name}</b></td><td class="num">${y.length} bonds, ${y[0]} to ${y.at(-1)}</td></tr>` }).join(""))
+    put("#hp", list.map((x) => `<tr><td><a href="#/trade/${x.t}"><b>${x.name}</b></a></td><td>${spark(x.series.spread.y)}</td><td class="num">${fmt(x.spread, 0)} bp</td></tr>`).join("")); text("#hv", usd(s.pool.value, 0))
+  }
+}
+
 // ------------------------------------------------------------------ bonds
 function bondsPage() {
+  let only = "" 
   $("#app").innerHTML = `
   <div class="top"><div><h1>Corporate bonds, by company</h1>
     <p class="lead">Each basket holds one company's bonds, weighted by size. You get one token backed by the bonds in the basket. Coupons are reinvested, and bonds close to maturity are replaced each month.</p></div>
     <div id="mine"></div></div>
   <div class="box scroll"><table>
-    <thead><tr><th>Company</th><th>Price</th><th>Last change</th><th>Yield</th><th class="hide">Duration</th><th class="hide">Credit spread</th><th>You hold</th><th><span class="muted">&nbsp;</span></th></tr></thead><tbody id="rows"></tbody></table></div>
-  <div class="sec"><h2>Single bonds</h2><div class="box scroll"><table>
-    <thead><tr><th>Bond</th><th>Coupon</th><th>Matures</th><th>Price</th><th>You hold</th></tr></thead><tbody id="singles"></tbody></table></div></div>
+    <thead><tr><th>Company</th><th class="hide">Past months</th><th>Price</th><th>Last change</th><th>Yield</th><th class="hide">Duration</th><th class="hide">Credit spread</th><th>You hold</th><th><span class="muted">&nbsp;</span></th></tr></thead><tbody id="rows"></tbody></table></div>
+  <div class="sec" id="single"><div class="row" style="margin-bottom:12px"><h2 style="margin:0">Single bonds</h2>${tabs("only", [["", "All"], ...Object.values(Chain.s.issuers).map((x) => [x.t, x.name])], only, "Company")}</div><div class="box scroll"><table>
+    <thead><tr><th>Bond</th><th class="hide">Matures</th><th class="hide">Issue size</th><th>Price</th><th>You hold</th></tr></thead><tbody id="singles"></tbody></table></div></div>
   <div class="sec three">
     <div><h3>Backed bond for bond</h3><p>Every basket page lists the bonds held for its token. Each is a separate token you can check onchain. On this testnet they are mock bonds.</p></div>
     <div><h3>Baskets trade at the next price</h3><p>Orders wait for the next published price, so nobody can trade on a price they already know is out of date.</p></div>
     <div><h3>Credit risk is yours</h3><p>If a company can't pay, its bonds lose value and so does the basket. You can <a href="#/trade">buy protection</a> against that.</p></div>
   </div>`
+  onTabs("only", (v) => { only = v; view.live() })
+  if (location.hash.endsWith("?single")) view.draw = () => { view.draw = null; setTimeout(() => $("#single")?.scrollIntoView()) }
   view.live = () => {
     const s = Chain.s, list = Object.values(s.issuers), mine = list.reduce((v, x) => v + x.held * x.token, 0)
-    put("#singles", Object.values(s.bonds).map((b) => `<tr><td><a class="u" href="#/bonds/${b.t}/${b.id}"><b>${bondName(b)}</b></a></td><td class="num">${fmt(b.terms.coupon)}%</td><td>${day(b.terms.maturity)}</td><td class="num">${fmt(b.price)}</td><td class="num">${b.held ? usd(b.held * b.price) : "–"}</td></tr>`).join(""))
-    put("#rows", list.map((x) => `<tr><td><a href="#/bonds/${x.t}"><b>${x.name}</b></a> <span class="muted">p${x.t}</span></td><td class="num"><b>${fmt(x.price)}</b></td><td class="num ${cls(x.day)}">${sgn(x.day)}</td>
+    put("#singles", Object.values(s.bonds).filter((b) => !only || b.t === only).map((b) => `<tr><td><a class="u" href="#/bonds/${b.t}/${b.id}"><b>${bondName(b)}</b></a></td><td class="hide">${day(b.terms.maturity)}</td><td class="num hide">$${fmt(b.terms.size_m / 1000, 1)}bn</td><td class="num"><b>${fmt(b.price)}</b></td><td class="num">${b.held ? usd(b.held * b.price) : "–"}</td></tr>`).join(""))
+    put("#rows", list.map((x) => `<tr><td><a href="#/bonds/${x.t}"><b>${x.name}</b></a> <span class="muted">p${x.t}</span></td><td class="hide">${spark(x.series.price.y)}</td><td class="num"><b>${fmt(x.price)}</b></td><td class="num ${cls(x.day)}">${sgn(x.day)}</td>
       <td class="num">${fmt(x.yield)}%</td><td class="num hide">${fmt(x.duration, 1)} yrs</td><td class="num hide">${fmt(x.spread, 0)} bp</td><td class="num">${x.held ? usd(x.held * x.token) : "–"}</td><td><a class="btn small" href="#/bonds/${x.t}" aria-label="View ${x.name}">View</a></td></tr>`).join(""))
     put("#mine", mine ? `<span class="lbl">Your baskets</span><b class="price" style="font-size:28px">${usd(mine)}</b>` : "")
   }
@@ -274,19 +325,23 @@ function creditRisk(s) {
 }
 function portfolioPage() {
   $("#app").innerHTML = `<div class="top"><div><h1>Portfolio</h1></div><div><span class="lbl">Total</span><span class="price num" id="total">–</span></div></div>
-    <div id="gate"></div><div class="stats" id="stats"></div>
-    <div class="sec"><h2>If credit spreads rise 100 bp</h2><div class="box scroll"><table><thead><tr><th>Company</th><th>Your bonds</th><th>Bonds lose</th><th>Protection</th><th>Together</th><th><span>&nbsp;</span></th></tr></thead><tbody id="risk"></tbody></table></div>
+    <div id="gate"></div><div id="held"><div class="stats" id="stats"></div><div id="mix"></div>
+    <div class="sec"><h2>If credit spreads rise 100 bp</h2><div class="box scroll"><table class="cards"><thead><tr><th>Company</th><th>Your bonds</th><th>Bonds lose</th><th>Protection</th><th>Together</th><th><span>&nbsp;</span></th></tr></thead><tbody id="risk"></tbody></table></div>
       <p class="note">An estimate from each bond's duration. It leaves out interest rates, premium and fees, and the hedge won't match exactly.</p></div>
-    <div class="sec"><h2>Bonds and pool</h2><div class="box scroll"><table><thead><tr><th>Holding</th><th>Amount</th><th>Price</th><th>Value</th></tr></thead><tbody id="hold"></tbody></table></div></div>
-    <div class="sec"><h2>Protection</h2><div id="account"></div></div>`
+    <div class="sec"><h2>Bonds and pool</h2><div class="box scroll"><table class="cards"><thead><tr><th>Holding</th><th>Amount</th><th>Price</th><th>Value</th></tr></thead><tbody id="hold"></tbody></table></div></div>
+    <div class="sec"><h2>Protection</h2><div id="account"></div></div></div>`
   const account = accountTables("#account")
   view.live = () => {
     const s = Chain.s, me = Chain.me
-    put("#gate", me ? "" : `<div class="alert row"><span>Connect a wallet to see what you hold.</span></div>`)
+    put("#gate", me ? "" : `<div class="box pad gate"><h2>Connect a wallet to see what you hold</h2><p class="muted">You will see your bonds, protection and pool deposit in one place, and what a wider credit spread would do to them.</p><button class="btn main" id="join">Connect wallet</button></div>`)
+    if ($("#join")) $("#join").onclick = () => $("#connect")?.click()
+    $("#held").hidden = !me; if (!me) return
     const risk = creditRisk(s), bonds = risk.reduce((v, r) => v + r.bonds, 0), prot = s.positions.reduce((v, p) => v + Math.max(0, p.equity), 0), pool = (s.lp || 0) * s.pool.price
     const wait = s.orders.reduce((v, o) => v + (o.type === "position" && o.isOpen ? n(o.collateral, 6) : o.type === "liquidity" ? (o.isAdding ? n(o.raw, 6) : n(o.raw) * s.pool.price) : 0), 0) + s.basketOrders.filter((o) => o.state === 1).reduce((v, o) => v + (o.isBuy ? o.amount : o.amount * s.issuers[o.t].token), 0)
     text("#total", me ? usd(s.usdc + bonds + prot + pool + wait) : "–")
     put("#stats", [["Cash", s.usdc], ["Bonds", bonds], ["Protection", prot], ["Pool", pool], ...(wait ? [["In open orders", wait]] : [])].map(([a, b]) => `<div><span class="lbl">${a}</span><b class="num">${me ? usd(b) : "–"}</b></div>`).join(""))
+    const parts = [["Cash", s.usdc], ["Bonds", bonds], ["Protection", prot], ["Pool", pool], ["In open orders", wait]].filter(([, v]) => v > 0.01), sum = parts.reduce((v, [, x]) => v + x, 0)
+    put("#mix", sum ? `<div class="mix" role="img" aria-label="${parts.map(([a, v]) => `${a} ${fmt(v / sum * 100, 0)}%`).join(", ")}">${parts.map(([a, v]) => `<i class="m-${a.split(" ").at(-1).toLowerCase()}" style="flex:${v / sum}"></i>`).join("")}</div><p class="legend">${parts.map(([a, v]) => `<span><i class="m-${a.split(" ").at(-1).toLowerCase()}"></i>${a} ${fmt(v / sum * 100, v / sum < 0.1 ? 1 : 0)}%</span>`).join("")}</p>` : "")
     put("#risk", risk.map((r) => { const need = Math.round((r.lose - r.gain) / r.x.rpv01 * 100); return `<tr><td><b>${r.x.name}</b></td><td class="num">${r.bonds ? usd(r.bonds) : "–"}</td><td class="num">${r.lose ? `<span class="down">${gain(-r.lose)}</span>` : "–"}</td><td class="num">${r.units ? `<span class="${cls(r.gain)}">${gain(r.gain)}</span>` : "–"}</td><td class="num">${r.bonds || r.units ? `<b class="${cls(r.net)}">${gain(r.net)}</b>` : "–"}</td>
       <td>${need > 100 && r.net < -r.lose * 0.05 && r.lose ? `<a class="btn small" href="#/trade/${r.x.t}?size=${need}">Hedge</a>` : ""}</td></tr>` }).join(""))
     const hold = [...Object.values(s.issuers).filter((x) => x.held).map((x) => [`#/bonds/${x.t}`, `${x.name} basket`, `${fmt(x.held)} p${x.t}`, usd(x.token, 2), x.held * x.token]),
@@ -309,7 +364,7 @@ function accountTables(at) {
   const positions = () => {
     const list = Chain.s.positions
     if (!list.length) return `<p class="empty">No positions</p>`
-    return `<table><thead><tr><th>Market</th><th>Side</th><th>Protected</th><th>Entry / now</th><th>Profit or loss</th><th>Premium</th><th class="hide">Margin</th><th>Value</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((p, i) => {
+    return `<table class="cards"><thead><tr><th>Market</th><th>Side</th><th>Protected</th><th>Entry / now</th><th>Profit or loss</th><th>Premium</th><th class="hide">Margin</th><th>Value</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((p, i) => {
       const x = Chain.s.issuers[p.t], wait = Chain.s.orders.some((o) => o.t === p.t && o.isLong === p.isLong && o.type === "position" && !o.isOpen && o.isMarket)
       const b = !p.size ? ["take", "Withdraw"] : x.state === "Settled" ? ["collect", "Collect payout"] : x.state === "Halted" ? null : ["close", wait ? "Closing" : "Close"]
       return `<tr><td><b>${x.name}</b></td><td>${TERMS[p.isLong].side}</td><td class="num">${usd(p.size * 100, 0)}</td><td class="num">${p.size ? `${fmt(p.entry)} / ${fmt(p.mark)}` : "–"}</td><td class="num"><b class="${cls(p.pnl)}">${gain(p.pnl)}</b></td>
@@ -318,7 +373,7 @@ function accountTables(at) {
   const orders = () => {
     const list = Chain.s.orders, s = Chain.s
     if (!list.length) return `<p class="empty">No open orders</p>`
-    return `<table><thead><tr><th>Order</th><th>Amount</th><th>Limit price</th><th>Status</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((o, i) => `<tr><td><b>${o.type === "position" ? `${o.isOpen ? (o.isLong ? "Buy" : "Sell") : o.isMarket ? "Close" : o.isTrigger ? "Stop loss," : "Take profit,"} ${s.issuers[o.t].name} protection` : o.type === "liquidity" ? (o.isAdding ? "Pool deposit" : "Pool withdrawal") : "Withdraw margin"}</b></td>
+    return `<table class="cards"><thead><tr><th>Order</th><th>Amount</th><th>Limit price</th><th>Status</th><th><span>&nbsp;</span></th></tr></thead><tbody>${list.map((o, i) => `<tr><td><b>${o.type === "position" ? `${o.isOpen ? (o.isLong ? "Buy" : "Sell") : o.isMarket ? "Close" : o.isTrigger ? "Stop loss," : "Take profit,"} ${s.issuers[o.t].name} protection` : o.type === "liquidity" ? (o.isAdding ? "Pool deposit" : "Pool withdrawal") : "Withdraw margin"}</b></td>
       <td class="num">${o.type === "position" ? usd(n(o.size) * 100, 0) : o.type === "liquidity" && !o.isAdding ? fmt(n(o.raw)) + " PLP" : usd(n(o.raw, 6))}</td><td class="num">${o.type === "position" && !o.isMarket ? fmt(n(o.price), 3) : "–"}</td><td>${o.why || ""}</td>
       <td><button class="btn small" data-o="${i}" ${s.time < o.placedAt + 300 ? `disabled title="Orders can be cancelled five minutes after they are placed"` : ""}>Cancel</button></td></tr>`).join("")}</tbody></table>`
   }
@@ -327,7 +382,7 @@ function accountTables(at) {
     if (!acts) return `<p class="empty">Loading</p>`
     if (!acts.length) return `<p class="empty">No recent trades</p>`
     const what = { OpenPosition: "Opened", ClosePosition: "Closed", Liquidate: "Liquidated", SettlePosition: "Paid out" }
-    return `<table><thead><tr><th>Trade</th><th>Amount</th><th>Price</th><th>Profit or loss</th><th>Premium</th><th>Fee</th></tr></thead><tbody>${acts.map((a) => `<tr><td><b>${what[a.kind]}</b> ${Chain.s.issuers[a.t].name}, ${TERMS[a.isLong].side.toLowerCase()}</td><td class="num">${usd(a.size * 100, 0)}</td><td class="num">${Chain.d.explorer ? `<a class="u" href="${Chain.d.explorer}/tx/${a.tx}" target="_blank" rel="noopener">${fmt(a.price, 3)}</a>` : fmt(a.price, 3)}</td>
+    return `<table class="cards"><thead><tr><th>Trade</th><th>Amount</th><th>Price</th><th>Profit or loss</th><th>Premium</th><th>Fee</th></tr></thead><tbody>${acts.map((a) => `<tr><td><b>${what[a.kind]}</b> ${Chain.s.issuers[a.t].name}, ${TERMS[a.isLong].side.toLowerCase()}</td><td class="num">${usd(a.size * 100, 0)}</td><td class="num">${Chain.d.explorer ? `<a class="u" href="${Chain.d.explorer}/tx/${a.tx}" target="_blank" rel="noopener">${fmt(a.price, 3)}</a>` : fmt(a.price, 3)}</td>
       <td class="num ${cls(a.pnl)}">${a.kind === "OpenPosition" ? "–" : gain(a.pnl)}</td><td class="num ${cls(a.premium)}">${gain(a.premium)}</td><td class="num">${usd(a.fee)}</td></tr>`).join("")}</tbody></table>`
   }
   const manage = () => {
@@ -360,7 +415,7 @@ function accountTables(at) {
   }
   const free = (p) => Math.max(0, Math.floor(Math.min(p.collateral + Math.min(0, p.premium), p.equity - p.size * p.mark * Chain.s.issuers[p.t].im[p.isLong] * 1.02) * 100) / 100)
   const live = () => {
-    const s = Chain.s
+    const s = Chain.s; for (const [k, l, c] of [["pos", "Positions", s.positions.length], ["ord", "Orders", s.orders.length]]) text(`#list [data-v=${k}]`, c ? `${l} (${c})` : l)
     put("#table", tab === "pos" ? positions() : tab === "ord" ? orders() : activity())
     const pos = [...s.positions], ords = [...s.orders]
     $$("#table [data-a]").forEach((b) => b.onclick = () => { const p = pos[b.dataset.i]; act(b, () => b.dataset.a === "close" ? Chain.close(p) : b.dataset.a === "collect" ? Chain.collect(p) : Chain.takeMargin(p), b.dataset.a === "close" ? "Closing at the next price" : b.dataset.a === "collect" ? "Payout sent to your wallet" : "Margin returned") })
@@ -390,10 +445,9 @@ function tradePage(t) {
   <div class="top"><div><h1 id="title"></h1><p class="lead" style="margin-top:6px">Protection against default, over a rolling 5 years. Buyers pay a yearly premium and gain when the credit spread rises. Sellers earn the premium and take the loss.</p></div>
     <div class="tabs" role="group" aria-label="Company">${Object.values(Chain.s.issuers).map((x) => `<button data-t="${x.t}" aria-pressed="${x.t === t}">${x.name}</button>`).join("")}</div></div>
   <div id="state"></div>
-  <div class="split"><div>
+  <div class="split trade"><div>
     <div class="stats" id="stats" style="margin-bottom:20px"></div>
     <div class="box pad"><div class="row"><h3 style="margin:0">Credit spread, 5 years (bp)</h3>${tabs("span", [["91", "3M"], ["365", "1Y"], ["", "All"]], span, "Period")}</div><div class="chart" id="chart"></div></div>
-    <div class="box pad" style="margin-top:20px" id="depth"></div>
   </div>
   <aside class="box pad">
     <div class="tabs wide" id="side" role="group" aria-label="Side"><button data-v="1" aria-pressed="true">Buy protection</button><button data-v="" aria-pressed="false">Sell protection</button></div>
@@ -401,6 +455,7 @@ function tradePage(t) {
     <label class="kv" for="lev"><span>Leverage</span><b id="levv"></b></label><input type="range" id="lev" min="1" max="8" value="4">
     <div style="margin:4px 0 10px">${tabs("kind", [["", "Next price"], ["1", "Limit"]], "", "Order kind")}</div>
     <label class="field" id="limbox" hidden><span class="lbl" id="liml"></span><span><input id="lim" inputmode="decimal" autocomplete="off"><em>bp</em></span></label>
+    <div class="kv"><span>Your cash</span><span class="num" id="mycash"></span></div>
     <div class="kv"><span>Margin and fee</span><b class="num" id="cost"></b></div>
     <div class="kv"><span id="preml"></span><span class="num" id="prem"></span></div>
     <div class="kv"><span id="upl"></span><span class="num" id="up"></span></div>
@@ -408,7 +463,9 @@ function tradePage(t) {
     <div class="kv"><span>Liquidated near</span><span class="num" id="liq"></span></div>
     <div class="kv" id="limkv" hidden><span>Limit as a price</span><span class="num" id="limp"></span></div>
     <button class="btn main" id="go"></button><p class="err" id="err" role="alert"></p>
-  </aside></div>
+  </aside>
+  <div class="under"><div class="box pad"><h3>What this trade makes or loses as the spread moves</h3><div class="chart" id="payoff"></div><p class="note">Estimated, before premium and fees. A sudden jump can go straight past the liquidation level.</p></div>
+    <div class="box pad" style="margin-top:20px" id="depth"></div></div></div>
   <div class="sec" id="account"></div>`
   const account = accountTables("#account")
   $$("[data-t]").forEach((b) => b.onclick = () => { location.hash = "#/trade/" + b.dataset.t })
@@ -420,13 +477,28 @@ function tradePage(t) {
     const liq = isLong ? (units * price - margin) / (units * (1 - mm)) : (margin + units * price) / (units * (1 + mm))
     return { x, bp, price, units, value, fee, margin, liq, dollars: units * 100 }
   }
+  /** The trade's gain at each spread: a line through zero at the entry, flat once the margin is gone. */
+  const payoff = (q) => {
+    const el = $("#payoff"), W = el.clientWidth || 700, H = 210, { x } = q, k = isLong ? 1 : -1, units = q.units || 100, margin = q.units ? q.margin : units * x.mark / lev, entry = limit && q.bp ? q.bp : x.spread
+    const out = toSpread(x, isLong ? (units * q.price - margin) / (units * (1 - x.mm[isLong])) : (margin + units * q.price) / (units * (1 + x.mm[isLong]))), top = Math.max(entry * 2, entry + 250, isLong ? 0 : Math.min(out * 1.12, entry + 900))
+    const sig = [W, units, margin, entry, out, isLong].map((v) => typeof v === "number" ? v.toPrecision(5) : v).join(); if (el._sig === sig) return; el._sig = sig
+    const at = (bp) => Math.max(-margin, k * units * (bp - entry) / 100 * x.rpv01), lo = Math.min(at(0), at(top)), hi = Math.max(at(0), at(top)), pad = { l: 2, r: 62, t: 20, b: 26 }, X = (bp) => pad.l + (W - pad.l - pad.r) * bp / top, Y = (v) => pad.t + (H - pad.t - pad.b) * (1 - (v - lo) / (hi - lo || 1))
+    const line = (a, b, c) => `<path d="${[...Array(41)].map((_, i) => { const bp = a + (b - a) * i / 40; return (i ? "L" : "M") + X(bp).toFixed(1) + " " + Y(at(bp)).toFixed(1) }).join("")}" fill="none" stroke="${c}" stroke-width="2"/>`, [up, down] = ["#2F6B4F", "#9C3B2B"], short = (v) => `${v < -0.5 ? "−" : v > 0.5 ? "+" : ""}$${Math.abs(v) >= 10000 ? fmt(Math.abs(v) / 1000, 0) + "k" : fmt(Math.abs(v), 0)}`
+    const mark = (bp, l, dash) => { const right = X(bp) > W - 190; return `<line x1="${X(bp)}" x2="${X(bp)}" y1="${pad.t}" y2="${H - pad.b}" stroke="#171717" ${dash ? 'stroke-dasharray="2 4"' : 'stroke-opacity=".35"'}/><text x="${X(bp) + (right ? -5 : 5)}" y="${dash ? H - pad.b - 6 : pad.t - 6}" text-anchor="${right ? "end" : "start"}">${l}</text>` }
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="At a spread of 0 bp: ${short(at(0))}. At ${fmt(top, 0)} bp: ${short(at(top))}."><line x1="${pad.l}" x2="${W - pad.r}" y1="${Y(0)}" y2="${Y(0)}" stroke="#D9CCB6"/><text x="${W - pad.r + 8}" y="${Y(0) + 4}">$0</text>
+      ${[lo, hi].filter((v) => Math.abs(Y(v) - Y(0)) > 16).map((v) => `<text x="${W - pad.r + 8}" y="${Y(v) + 4}">${short(v)}</text>`).join("")}${ticks(0, top).map((v) => `<text x="${X(v)}" y="${H - 6}" text-anchor="${v ? "middle" : "start"}">${fmt(v, 0)}${v ? "" : " bp"}</text>`).join("")}
+      ${line(0, entry, isLong ? down : up)}${line(entry, top, isLong ? up : down)}${mark(entry, limit && q.bp ? "Your limit" : `Now, ${fmt(entry, 0)} bp`)}${out > 0 && out < top ? mark(out, `Liquidated, ${fmt(out, 0)} bp`, true) : ""}<circle r="3.5" fill="#FFF9EE" stroke="#171717" stroke-width="1.6" cx="${X(entry)}" cy="${Y(0)}"/></svg><div class="tip"></div>`
+    const svg = $("svg", el), tip = $(".tip", el), dot = $("circle", el)
+    svg.onpointermove = (e) => { const r = svg.getBoundingClientRect(), bp = Math.max(0, Math.min(top, ((e.clientX - r.left) * W / r.width - pad.l) / (W - pad.l - pad.r) * top)); dot.setAttribute("cx", X(bp)); dot.setAttribute("cy", Y(at(bp))); tip.textContent = `${gain(at(bp))} at ${fmt(bp, 0)} bp`; tip.style.display = "block"; tip.style.left = Math.min(Math.max(X(bp) - tip.offsetWidth / 2, 0), W - tip.offsetWidth) + "px"; tip.style.top = Math.max(Y(at(bp)) - 40, 0) + "px" }
+    svg.onpointerleave = () => { tip.style.display = "none"; dot.setAttribute("cx", X(entry)); dot.setAttribute("cy", Y(0)) }
+  }
   const calc = () => {
     const q = quote(), { x } = q, k = isLong ? 1 : -1, me = Chain.me, s = Chain.s
-    text("#levv", lev + "x"); text("#cost", usd(q.margin + q.fee))
+    $("#lev").style.setProperty("--at", (lev - 1) / (TERMS[isLong].lev - 1) * 100 + "%"); payoff(q); text("#mycash", me ? usd(s.usdc) : "–"); text("#levv", lev + "x"); text("#cost", usd(q.margin + q.fee))
     text("#preml", isLong ? "Premium you pay" : "Premium you earn"); text("#prem", `${usd(q.dollars * x.premium / 360)} a day`)
     text("#upl", "If the spread rises 100 bp"); put("#up", `<span class="${k > 0 ? "up" : "down"}">${gain(k * q.units * x.rpv01)}</span>`)
     text("#defl", `If it defaults at 40% recovery`); put("#def", `<span class="${k > 0 ? "up" : "down"}">${gain(isLong ? q.units * (x.jump - q.price) : -Math.min(q.margin, q.units * (x.jump - q.price)))}</span>`)
-    const sp = toSpread(x, q.liq); text("#liq", !q.units ? "–" : isLong && sp <= 0 ? "No spread level" : `${fmt(sp, 0)} bp`)
+    const sp = toSpread(x, q.liq); text("#liq", !q.units ? "–" : isLong && sp <= 0 ? "Not at any spread" : `${fmt(sp, 0)} bp`)
     text("#liml", isLong ? "Buy when the spread is at or below" : "Sell when the spread is at or above"); text("#limp", fmt(q.price, 3))
     const room = capacity(x, isLong), other = s.positions.find((p) => p.t === t && p.isLong === isLong && p.size)
     const err = x.state !== "Open" ? "This market is closed to new trades." : !q.units ? "" : q.dollars > room ? `This market can take ${usd(Math.floor(room), 0)} more on this side.` : limit && !q.bp ? "Enter a spread."
@@ -444,7 +516,7 @@ function tradePage(t) {
     const q = quote()
     await act(e.target, () => Chain.trade({ id: q.x.id, isLong, units: q.units, collateral: q.margin + q.fee, limit: limit ? q.price : 0 }), limit ? "Limit order placed. It stays open for 7 days." : "Order placed. It fills at the next price.")
   }
-  view.draw = () => chart($("#chart"), since(x_().series.spread, Number(span)), { name: "Credit spread", f: (v) => fmt(v, 0), unit: " bp", h: 300 })
+  view.draw = () => { chart($("#chart"), since(x_().series.spread, Number(span)), { name: "Credit spread", f: (v) => fmt(v, 0), unit: " bp", h: 300 }); payoff(quote()) }
 
   view.live = () => {
     const x = x_(), s = Chain.s
@@ -546,6 +618,7 @@ async function start() {
       if (!Chain.s) $("#app").innerHTML = `<h1>Can't reach ${Chain.d.name}</h1><p class="lead">Trying again.</p>`
     } finally { busy = false }
   }
+  addEventListener("focusout", (e) => { const el = e.target; if (el.matches?.(".field input") && /^\d{4,}(\.\d+)?$/.test(el.value)) el.value = el.value.replace(/\B(?=(\d{3})+(?!\d))(?<!\.\d*)/g, ",") })
   addEventListener("hashchange", route); addEventListener("resize", () => view.draw?.())
   if (window.ethereum) { // reconnect without a prompt if this site is already allowed
     try { if ((await window.ethereum.request({ method: "eth_accounts" })).length) await Chain.connect() } catch (e) { console.warn(e) }

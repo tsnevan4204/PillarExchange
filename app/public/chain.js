@@ -11,6 +11,7 @@ const SERIES = ["price", "yield", "spread", "mark"]
 
 const Chain = {
   d: null, abi: null, hist: {}, rpc: null, c: {}, me: null, signer: null, wrongChain: false,
+  mined: 0, // the block of this account's last transaction
   s: null, // last snapshot of the chain
   cancelled: new Set(), listeners: [], prints: {},
 
@@ -68,6 +69,13 @@ const Chain = {
     if (me) { q.usdc = [c.usdc, "balanceOf", [me]]; q.lp = [c.lp, "balanceOf", [me]] }
     const r = await this.many(q)
     if (this.me !== me) return // the account changed while this was loading
+    // public nodes are many servers, some a little behind. never step back to an older state
+    if (r.block < Math.max(old?.block || 0, this.mined)) return
+    if (r.orders.totalCount.toNumber() > 300) { // the rest of a long queue
+      const more = {}; for (let i = 300; i < Math.min(r.orders.totalCount.toNumber(), 6000); i += 300) more[i] = [c.book, "getOrders", [i, i + 300]]
+      const rest = await this.many(more); r.orders = { orderArray: [...r.orders.orderArray, ...Object.keys(more).flatMap((k) => rest[k].orderArray)] }
+    }
+    const avax = me ? n(await this.rpc.getBalance(me)) : null
     await this.updateSeries(r)
 
     const s = { time: r.time, block: r.block, issuers: {}, bonds: {}, feeds: {}, positions: [], orders: [], basketOrders: [] }
@@ -107,7 +115,7 @@ const Chain = {
       s.bonds[b] = { id: b, t, address: d.bonds[b], terms: [...h.bonds, ...h.left].find((x) => x.id === b), price: f.value, feed: f, held: held ? n(held) : 0, heldRaw: held }
     }
     if (me) {
-      s.usdc = n(r.usdc, 6); s.lp = n(r.lp); s.lpRaw = r.lp
+      s.avax = avax; s.usdc = n(r.usdc, 6); s.lp = n(r.lp); s.lpRaw = r.lp
       s.orders = r.orders.orderArray.map(decode).filter((o) => o.owner === me.toLowerCase()).sort((a, b) => b.id - a.id)
       for (const o of s.orders) if (o.market) o.t = d.issuers[o.market - 1]
       await Promise.all(s.orders.map(async (o) => { o.why = await this.whyWaiting(o) }))
@@ -202,9 +210,13 @@ const Chain = {
       if (id !== this.d.chainId) throw new Error(`Your wallet is on another network. Switch it to ${this.d.name}.`)
     }
     const c = contract.connect(this.signer)
-    await c.callStatic[method](...args) // fail here, with a reason, before the wallet asks for a signature
+    for (let i = 0; ; i++) { // fail here, with a reason, before the wallet asks for a signature
+      try { await c.callStatic[method](...args); break }
+      catch (e) { if (i >= 4 || !/allowance/.test(code(e))) throw e; await new Promise((r) => setTimeout(r, 1500)) } // a server that hasn't seen the approval yet
+    }
     const tx = await c[method](...args), r = await this.rpc.waitForTransaction(tx.hash, 1, 120000)
     if (!r.status) throw new Error("The transaction failed.")
+    this.mined = Math.max(this.mined, r.blockNumber)
     return r
   },
   /** Allow exactly this amount, only if it isn't allowed already. */
@@ -246,7 +258,7 @@ const NONE = { tpPrice: 0, slPrice: 0, tpslDeadline: 0 }
 const ORDER_WAITS = { OLD: "Waiting for the next price", LMT: "Waiting for your limit" }
 const MESSAGES = {
   "A>S": "The position is now smaller than this order.", "C<W": "There isn't that much margin.", TMO: "This position has too many exit orders.", "bond price not tradable": "The bond's price is too old to trade on.",
-  "!IM": "Not enough margin for this size at the current price.", "!MM": "This would leave too little margin.", "M=0": "The margin has run out. The position will be liquidated.",
+  FEE: "Not enough margin for this order.", "!IM": "Not enough margin for this size at the current price.", "!MM": "This would leave too little margin.", "M=0": "The margin has run out. The position will be liquidated.",
   CAP: "The pool can't back this much more protection on this company.", MAX: "This market is at its size limit.", HLT: "Trading in this market is halted.", SET: "Waiting for a settled market to be paid out.",
   STL: "The price is too old to trade on.", FED: "The price feed says not to trade.", OLD: "Waiting for the next price.", LIQ: "The pool doesn't have enough cash.",
   CLD: "Orders can be cancelled five minutes after they are placed.", POP: "Trading is paused.", LOP: "Deposits and withdrawals are paused.", LOT: "The size must be a multiple of $1.",

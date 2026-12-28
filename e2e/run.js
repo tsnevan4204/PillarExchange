@@ -54,8 +54,8 @@ async function person(browser, name, fn, o = {}) {
 const journeys = {
   async "buys Oracle bonds, hedges them, and the spread jumps"(h) {
     const { page } = h
-    await h.open(); await h.shot("bonds"); await h.funds()
-    await page.click("text=Oracle"); await page.fill("#amt", "20,000"); await page.click("#go"); await h.toast("Order placed")
+    await h.open(); await h.waitText("#hp", "bp"); await h.shot("home"); await page.click(".hero a:has-text('Browse bonds')"); await h.waitText("h1", "by company"); await h.shot("bonds"); await page.click("#only button:has-text('Oracle')"); assert(!(await h.text("#singles")).includes("Apple"), "the company filter works"); await page.click("#connect"); await h.waitText("#notice", "You need test dollars"); await h.funds(); await page.waitForFunction(() => !document.querySelector("#notice").textContent)
+    await page.click("#rows a:has-text('Oracle')"); await page.fill("#amt", "20,000"); await page.click("#go"); await h.toast("Order placed")
     await h.waitText("#pending", "$20,000.00"); await h.toast("Bought"); await page.waitForSelector("#hedge a"); await page.waitForFunction(() => !document.querySelector("#pending").textContent)
     const value = money(await h.text("#hedge h3")); near(value, 19980, 25, "basket value after buying")
     await page.click("#hedge a"); await page.waitForSelector("#size")
@@ -64,7 +64,7 @@ const journeys = {
     await page.click("#go"); await h.toast("Order placed"); await page.click("#list button:has-text('Orders')"); await h.waitText("#table", "Waiting for the next price")
     await h.toast("Order filled: ORCL"); await page.click("#list button:has-text('Positions')"); await h.waitText("#table", "Oracle")
     await page.waitForFunction(() => parseFloat(document.querySelector("#stats b").textContent) > 190); await page.waitForTimeout(300) // the 100bp jump
-    const pnl = money(await h.cell(1, 5)); assert(pnl > 1200 && pnl < 1900, `hedge gained ${pnl}`); await h.shot("trade")
+    const pnl = money(await h.cell(1, 5)); assert(pnl > 1200 && pnl < 1900, `hedge gained ${pnl}`); assert(/At a spread of 0 bp: −\$.*: \+\$/.test(await page.getAttribute("#payoff svg", "aria-label")), "the payoff chart loses below and gains above"); await h.shot("trade")
     await h.go("#/bonds/ORCL"); const after = money(await h.text("#hedge h3")), lost = value - after
     assert(pnl / lost > 0.75 && pnl / lost < 1.3, `hedge gained ${pnl}, basket lost ${lost}`); await h.shot("basket")
     await h.go("#/trade/ORCL"); await page.click("#table button:has-text('Close')"); await h.toast("Position closed"); await h.waitText("#table", "No positions")
@@ -130,8 +130,8 @@ const journeys = {
 
   async "reads every page on a phone"(h) {
     const { page } = h
-    for (const [hash, name] of [["#/bonds", "bonds"], ["#/bonds/AAPL", "basket"], ["#/trade/CRWV", "trade"], ["#/pool", "pool"], ["#/portfolio", "portfolio"], ["#/feeds", "feeds"], ["#/feeds/CDS.ORCL.5Y.MARK", "feed"], ["#/bonds/ORCL/ORCL-2036", "bond"]]) {
-      await h.go(hash).catch(() => {}); if (hash === "#/bonds") await h.open(hash); await page.waitForTimeout(600); await h.fits(name); await h.shot("phone-" + name)
+    for (const [hash, name] of [["#/", "home"], ["#/bonds", "bonds"], ["#/bonds/AAPL", "basket"], ["#/trade/CRWV", "trade"], ["#/pool", "pool"], ["#/portfolio", "portfolio"], ["#/feeds", "feeds"], ["#/feeds/CDS.ORCL.5Y.MARK", "feed"], ["#/bonds/ORCL/ORCL-2036", "bond"]]) {
+      await h.go(hash).catch(() => {}); if (hash === "#/") await h.open(hash); await page.waitForTimeout(600); await h.fits(name); await h.shot("phone-" + name)
     }
     await h.funds(); await h.go("#/trade/CRWV"); await page.fill("#size", "5000"); await page.tap("#go"); await h.toast("Order filled: CRWV"); await h.waitText("#table", "CoreWeave"); await page.click("#table button:has-text('Manage')"); await h.fits("trade with a position"); await h.shot("phone-manage")
   },
@@ -139,7 +139,7 @@ const journeys = {
   async "works with the keyboard and names every control"(h) {
     const { page } = h
     await h.open("#/trade/AAPL"); await page.keyboard.press("Tab"); assert.equal(await page.evaluate(() => document.activeElement.textContent), "Skip to content")
-    for (const hash of ["#/bonds", "#/bonds/CRWV", "#/trade/AAPL", "#/pool", "#/portfolio", "#/feeds", "#/feeds/PILLAR.AAPL.YIELD", "#/bonds/AAPL/AAPL-2028"]) {
+    for (const hash of ["#/", "#/bonds", "#/bonds/CRWV", "#/trade/AAPL", "#/pool", "#/portfolio", "#/feeds", "#/feeds/PILLAR.AAPL.YIELD", "#/bonds/AAPL/AAPL-2028"]) {
       await h.go(hash); await page.waitForTimeout(200)
       const bad = await page.$$eval("button,a,input", (all) => all.filter((e) => !(e.textContent.trim() || e.getAttribute("aria-label") || e.closest("label") || (e.id && document.querySelector(`label[for="${e.id}"]`)))).map((e) => e.outerHTML))
       assert.deepEqual(bad, [], hash); assert.equal(await page.$$eval("h1", (x) => x.length), 1)
@@ -149,7 +149,7 @@ const journeys = {
 
   async "says so when the network or the deployment is missing"(h) {
     const { page } = h
-    await h.open(); await page.waitForSelector("#rows tr"); await page.route("http://127.0.0.1:8545/", (r) => r.abort()); await h.waitText("#strip", "Can't reach the network"); assert(await page.$("#rows tr"), "last prices stay")
+    await h.open("#/bonds"); await page.waitForSelector("#rows tr"); await page.route("http://127.0.0.1:8545/", (r) => r.abort()); await h.waitText("#strip", "Can't reach the network"); assert(await page.$("#rows tr"), "last prices stay")
     await page.unroute("http://127.0.0.1:8545/"); await h.waitText("#strip", "Testnet"); await page.route("**/deployment.json", (r) => r.fulfill({ status: 404 })); await page.reload(); await h.waitText("h1", "Not deployed")
   },
 }
