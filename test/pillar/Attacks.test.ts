@@ -153,6 +153,12 @@ describe("Attacks and odd cases", () => {
       const v0 = (await f.books()).value; for (let i = 0; i < 40; i++) { await f.open(f.buyer, true, 0.01, 1); await f.close(f.buyer, true, 0.01) }
       expect((await f.books()).value).to.be.at.least(v0 - 1e-6); await balanced()
     })
+    it("the gas the app allows is enough when the order book empties before an order lands", async () => {
+      await f.open(f.buyer, true, 10, 400); await f.open(f.third, true, 10, 400); const b = f.book.connect(f.buyer), g = b.estimateGas, sub = f.sub(f.buyer, true)
+      const costs = async () => [await g.placeWithdrawalOrder(sub, usd(1)), await g.placePositionOrder(sub, 0, e18(1), 0, MARKET, 0, NO_EXTRA), await g.placePositionOrder(sub, usd(100), e18(1), 0, OPEN | MARKET, 0, NO_EXTRA), await g.placeLiquidityOrder(usd(100), true)].map(Number)
+      const n = await f.place(f.third, true, 1, { flags: MARKET }), busy = await costs(); await f.again(); await f.fill(n); const empty = await costs()
+      empty.forEach((x, i) => { expect(x).to.be.greaterThan(busy[i] + 30_000); expect(x).to.be.lessThan(busy[i] + 40_000) }) // app/public/chain.js allows 4/3 + 40,000
+    })
     it("the same order can't be filled twice, nor after it was cancelled", async () => {
       const n = await f.place(f.buyer, true, 10, { collateral: 200 }); await f.again(); await f.fill(n); await expect(f.fill(n)).to.be.revertedWith("OID")
       const m = await f.place(f.buyer, true, 10, { collateral: 200 }); await warp(301); await f.book.connect(f.buyer).cancelOrder(m); await f.again(); await expect(f.fill(m)).to.be.revertedWith("OID"); await expect(f.book.connect(f.buyer).cancelOrder(m)).to.be.revertedWith("OID")

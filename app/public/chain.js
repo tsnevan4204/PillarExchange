@@ -214,9 +214,9 @@ const Chain = {
       if (id !== this.d.chainId) throw new Error(`Your wallet is on another network. Switch it to ${this.d.name}.`)
     }
     const c = contract.connect(this.signer)
-    let gasLimit // a third more than estimated: other people's orders can land first and make this one cost more
+    let gasLimit // more than estimated, because other orders can land first: a third, and the 35,000 it costs to be first in an empty book
     for (let i = 0; ; i++) { // fail here, with a reason, before the wallet asks for a signature
-      try { await c.callStatic[method](...args); gasLimit = (await c.estimateGas[method](...args)).mul(4).div(3); break }
+      try { await c.callStatic[method](...args); gasLimit = (await c.estimateGas[method](...args)).mul(4).div(3).add(40000); break }
       catch (e) { if (i >= 4 || !/allowance/.test(code(e))) throw e; await new Promise((r) => setTimeout(r, 1500)) } // a server that hasn't seen the approval yet
     }
     const tx = await c[method](...args, { gasLimit }), r = await this.rpc.waitForTransaction(tx.hash, 1, 120000)

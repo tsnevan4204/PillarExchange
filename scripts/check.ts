@@ -19,7 +19,8 @@ type Me = System & { w: Wallet; a: string }
 const FEED = ["function latestAnswer() view returns (int256)", "function latestTimestamp() view returns (uint256)", "function latestRound() view returns (uint256)", "function getAnswer(uint256) view returns (int256)", "function getTimestamp(uint256) view returns (uint256)"]
 const ERC20 = ["function balanceOf(address) view returns (uint256)", "function totalSupply() view returns (uint256)", "function allowance(address,address) view returns (uint256)", "function approve(address,uint256) returns (bool)", "function transfer(address,uint256) returns (bool)", "event Transfer(address indexed from, address indexed to, uint256 value)"]
 const token = (a: string, m: Me) => new Contract(a, ERC20, m.w)
-const as = (k: string): Me => { const w = new Wallet(saved[k], rpc); return { ...connect(d, w), feed: (n: string) => new Contract(d.feeds[n], FEED, rpc), w, a: w.address } }
+// like the app, allow more gas than estimated: other orders can land first and raise the cost
+const as = (k: string): Me => { const w = new Wallet(saved[k], rpc), exact = w.estimateGas.bind(w); w.estimateGas = async (t) => (await exact(t)).mul(4).div(3).add(40_000); return { ...connect(d, w), feed: (n: string) => new Contract(d.feeds[n], FEED, rpc), w, a: w.address } }
 const usd = (x: number) => utils.parseUnits(x.toFixed(6), 6), e18 = (x: number) => utils.parseUnits(x.toFixed(8), 18), num = (x: BigNumber, k = 18) => Number(utils.formatUnits(x, k))
 const NO = { tpPrice: 0, slPrice: 0, tpslDeadline: 0 }, MKT = FLAGS.OPEN | FLAGS.MARKET, sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 const near = (a: number, b: number, tol: number, what: string) => assert(Math.abs(a - b) <= tol, `${what}: got ${a}, expected ${b} ± ${tol}`)
